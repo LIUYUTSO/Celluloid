@@ -79,9 +79,7 @@ struct CelluloidTests {
         #expect(manager.exposure == 0.0)
         #expect(manager.temperature == 6500)
         #expect(manager.sharpness == 0.0)
-        #expect(manager.zoomLevel == 1.0)
-        #expect(manager.cropOffsetX == 0.0)
-        #expect(manager.cropOffsetY == 0.0)
+        #expect(manager.cropRegion == .full)
         #expect(manager.selectedFilter == .none)
     }
 
@@ -490,77 +488,82 @@ struct CelluloidTests {
         }
     }
     
-    // MARK: - Zoom and Crop Tests
-    
-    @Test @MainActor func zoomLevelDefaultsToOne() async {
-        let manager = CameraManager()
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        #expect(manager.zoomLevel == 1.0)
+    // MARK: - Crop Region Tests
+
+    private func isClose(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
+
+    // Not checked through CameraManager, which loads whatever region the user last saved
+    @Test func cropRegionFullCoversWholeFrame() {
+        #expect(CropRegion.full == CropRegion(x: 0, y: 0, width: 1, height: 1))
+        #expect(CropRegion.full.isFull)
+        #expect(!CropRegion(x: 0.1, y: 0, width: 0.9, height: 1).isFull)
     }
-    
-    @Test @MainActor func zoomLevelCanBeSet() async {
-        let manager = CameraManager()
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        
-        manager.zoomLevel = 2.0
-        #expect(manager.zoomLevel == 2.0)
-        
-        manager.zoomLevel = 4.0
-        #expect(manager.zoomLevel == 4.0)
+
+    @Test func cropRegionMoveStaysInsideFrame() {
+        let region = CropRegion(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+
+        let moved = region.moved(dx: 0.1, dy: -0.1)
+        #expect(isClose(moved.x, 0.3))
+        #expect(isClose(moved.y, 0.1))
+        #expect(moved.width == 0.5)
+
+        let pushedOut = region.moved(dx: 1.0, dy: -1.0)
+        #expect(isClose(pushedOut.x, 0.5))
+        #expect(pushedOut.y == 0)
     }
-    
-    @Test @MainActor func cropOffsetsDefaultToZero() async {
-        let manager = CameraManager()
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        #expect(manager.cropOffsetX == 0.0)
-        #expect(manager.cropOffsetY == 0.0)
+
+    @Test func cropRegionResizeMovesOnlyDraggedEdges() {
+        let region = CropRegion(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+
+        let resized = region.resized([.left, .bottom], dx: -0.1, dy: 0.1)
+        #expect(isClose(resized.x, 0.1))
+        #expect(isClose(resized.maxX, 0.7))
+        #expect(isClose(resized.y, 0.2))
+        #expect(isClose(resized.maxY, 0.8))
     }
-    
-    @Test @MainActor func cropOffsetsCanBeSet() async {
-        let manager = CameraManager()
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        
-        manager.zoomLevel = 2.0  // Enable zoom first
-        manager.cropOffsetX = 0.5
-        manager.cropOffsetY = -0.3
-        
-        #expect(manager.cropOffsetX == 0.5)
-        #expect(manager.cropOffsetY == -0.3)
+
+    @Test func cropRegionResizeClampsToFrameAndMinimumSize() {
+        let region = CropRegion(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+
+        let past = region.resized([.right, .top], dx: 1.0, dy: -1.0)
+        #expect(past.maxX == 1)
+        #expect(past.y == 0)
+
+        let collapsed = region.resized(.right, dx: -1.0, dy: 0)
+        #expect(isClose(collapsed.width, CropRegion.minSize))
+        #expect(isClose(collapsed.x, 0.2))
     }
-    
-    @Test @MainActor func cropOffsetsClampedWhenZoomChanges() async {
-        let manager = CameraManager()
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        
-        // Set high zoom with offsets
-        manager.zoomLevel = 4.0
-        manager.cropOffsetX = 0.5
-        manager.cropOffsetY = 0.5
-        
-        // Reduce zoom - offsets should be clamped
-        manager.zoomLevel = 2.0
-        
-        // maxOffset calculation should match CameraManager's formula
-        let maxOffset = (2.0 - 1.0) / 2.0  // (zoomLevel - 1.0) / zoomLevel = 0.5
-        #expect(manager.cropOffsetX <= maxOffset)
-        #expect(manager.cropOffsetY <= maxOffset)
+
+    @Test func cropRegionPresetsMatchPixelAspect() {
+        let frameAspect = 16.0 / 9.0
+
+        let wide = CropRegion.full.withAspect(16.0 / 9.0, frameAspect: frameAspect)
+        #expect(wide == .full)
+
+        let square = CropRegion.full.withAspect(1.0, frameAspect: frameAspect)
+        #expect(square.height == 1)
+        #expect(isClose(square.width * frameAspect / square.height, 1.0))
+        #expect(isClose(square.x + square.width / 2, 0.5))
+
+        let tall = CropRegion.full.withAspect(9.0 / 16.0, frameAspect: frameAspect)
+        #expect(tall.height == 1)
+        #expect(isClose(tall.width * frameAspect / tall.height, 9.0 / 16.0))
     }
-    
-    @Test @MainActor func resetAdjustmentsResetsZoomAndCrop() async {
+
+    @Test func cropRegionPresetKeepsCenterButStaysInside() {
+        let nearEdge = CropRegion(x: 0.8, y: 0.0, width: 0.2, height: 0.2)
+        let square = nearEdge.withAspect(1.0, frameAspect: 16.0 / 9.0)
+        #expect(isClose(square.maxX, 1))
+        #expect(square.y == 0)
+    }
+
+    @Test @MainActor func resetAdjustmentsResetsCrop() async {
         let manager = CameraManager()
         try? await Task.sleep(nanoseconds: 100_000_000)
-        
-        // Set zoom and crop
-        manager.zoomLevel = 2.5
-        manager.cropOffsetX = 0.4
-        manager.cropOffsetY = -0.2
-        
-        // Reset
+
+        manager.cropRegion = CropRegion(x: 0.1, y: 0.1, width: 0.3, height: 0.4)
         manager.resetAdjustments()
-        
-        // Verify reset
-        #expect(manager.zoomLevel == 1.0)
-        #expect(manager.cropOffsetX == 0.0)
-        #expect(manager.cropOffsetY == 0.0)
+
+        #expect(manager.cropRegion == .full)
     }
 }

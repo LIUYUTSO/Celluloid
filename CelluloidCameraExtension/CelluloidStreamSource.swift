@@ -33,6 +33,10 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
 
     // Cache last good pixel buffer for smooth playback
     private var lastGoodPixelBuffer: CVPixelBuffer?
+    private var lastReceivedTime = CMTime.invalid
+
+    // If the app stops sending frames for this long, show black instead of a frozen frame
+    private static let staleFrameTimeout = CMTime(value: 1, timescale: 2)
 
     static let width = 1280
     static let height = 720
@@ -153,6 +157,7 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
         bufferLock.lock()
         receivedBuffer = buffer
         receivedBufferCount += 1
+        lastReceivedTime = CMClockGetTime(CMClockGetHostTimeClock())
         bufferLock.unlock()
 
         if receivedBufferCount % 30 == 0 {
@@ -170,7 +175,9 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
             bufferLock.unlock()
             return lastGoodPixelBuffer
         }
-        let pixelBuffer = lastGoodPixelBuffer
+        let isStale = !lastReceivedTime.isValid
+            || CMClockGetTime(CMClockGetHostTimeClock()) - lastReceivedTime > Self.staleFrameTimeout
+        let pixelBuffer = isStale ? nil : lastGoodPixelBuffer
         bufferLock.unlock()
         return pixelBuffer
     }
@@ -184,7 +191,7 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
         if let sinkBuffer = dequeueReceivedPixelBuffer() {
             pixelBuffer = sinkBuffer
         } else {
-            pixelBuffer = createTestPatternBuffer()
+            pixelBuffer = blackBuffer
         }
 
         guard let formatDescription = CMFormatDescription.forPixelBuffer(pixelBuffer) else {
@@ -219,7 +226,10 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
 
     // MARK: - Placeholder Image
 
-    private func createTestPatternBuffer() -> CVPixelBuffer {
+    /// Black frame shown when the app isn't streaming
+    private lazy var blackBuffer: CVPixelBuffer = createBlackBuffer()
+
+    private func createBlackBuffer() -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
@@ -243,61 +253,19 @@ class CelluloidStreamSource: NSObject, CMIOExtensionStreamSource {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
 
+        // BGRA all zero except alpha
         let baseAddress = CVPixelBufferGetBaseAddress(buffer)!
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         let height = CVPixelBufferGetHeight(buffer)
-        let width = CVPixelBufferGetWidth(buffer)
-
-        // Dark gray background
+        memset(baseAddress, 0, bytesPerRow * height)
         for y in 0..<height {
             let rowStart = baseAddress.advanced(by: y * bytesPerRow)
-            for x in 0..<width {
-                let pixel = rowStart.advanced(by: x * 4).assumingMemoryBound(to: UInt8.self)
-                pixel[0] = 40; pixel[1] = 40; pixel[2] = 40; pixel[3] = 255  // Dark gray BGRA
+            for x in 0..<Self.width {
+                rowStart.advanced(by: x * 4 + 3).storeBytes(of: 255, as: UInt8.self)
             }
         }
-
-        // Draw "CELLULOID" centered
-        drawTextWhite("CELLULOID", baseAddress: baseAddress, bytesPerRow: bytesPerRow, width: width, height: height, startX: width/2 - 180, startY: height/2 - 40)
 
         return buffer
-    }
-
-    private func drawTextWhite(_ text: String, baseAddress: UnsafeMutableRawPointer, bytesPerRow: Int, width: Int, height: Int, startX: Int, startY: Int) {
-        let charPatterns: [Character: [[Int]]] = [
-            "C": [[0,1,1,1,0],[1,0,0,0,1],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,1],[0,1,1,1,0]],
-            "E": [[1,1,1,1,1],[1,0,0,0,0],[1,0,0,0,0],[1,1,1,1,0],[1,0,0,0,0],[1,0,0,0,0],[1,1,1,1,1]],
-            "L": [[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,1,1,1,1]],
-            "U": [[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[0,1,1,1,0]],
-            "O": [[0,1,1,1,0],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[0,1,1,1,0]],
-            "I": [[0,1,1,1,0],[0,0,1,0,0],[0,0,1,0,0],[0,0,1,0,0],[0,0,1,0,0],[0,0,1,0,0],[0,1,1,1,0]],
-            "D": [[1,1,1,0,0],[1,0,0,1,0],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,0,1],[1,0,0,1,0],[1,1,1,0,0]],
-            " ": [[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]]
-        ]
-
-        let scale = 8
-        var currentX = startX
-
-        for char in text {
-            guard let pattern = charPatterns[char] else { continue }
-            for (rowIdx, row) in pattern.enumerated() {
-                for (colIdx, pixel) in row.enumerated() {
-                    if pixel == 1 {
-                        for sy in 0..<scale {
-                            for sx in 0..<scale {
-                                let x = currentX + colIdx * scale + sx
-                                let y = startY + rowIdx * scale + sy
-                                if x >= 0 && x < width && y >= 0 && y < height {
-                                    let pixelPtr = baseAddress.advanced(by: y * bytesPerRow + x * 4).assumingMemoryBound(to: UInt8.self)
-                                    pixelPtr[0] = 200; pixelPtr[1] = 200; pixelPtr[2] = 200; pixelPtr[3] = 255  // Light gray
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            currentX += 6 * scale
-        }
     }
 }
 

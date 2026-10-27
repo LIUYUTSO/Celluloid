@@ -6,30 +6,26 @@
 //
 
 import SwiftUI
-import Combine
 
 @main
 struct CelluloidApp: App {
-    @StateObject private var cameraManager = CameraManager()
-    @StateObject private var extensionManager = ExtensionManager.shared
-    @StateObject private var menuBarState = MenuBarState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra {
-            ContentView()
-                .environmentObject(cameraManager)
-                .onReceive(cameraManager.$isRunning) { isRunning in
-                    menuBarState.isRunning = isRunning
-                }
-        } label: {
-            Image(systemName: menuBarState.isRunning ? "camera.fill" : "camera")
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(menuBarState.isRunning ? .green : .primary)
+        // The menu bar icon and control panel are managed by PanelController
+        Settings {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
     }
 }
 
-class MenuBarState: ObservableObject {
-    @Published var isRunning = false
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var cameraManager: CameraManager?
+
+    @MainActor
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let cameraManager = CameraManager()
+        self.cameraManager = cameraManager
+        PanelController.shared.setUp(cameraManager: cameraManager)
+    }
 }

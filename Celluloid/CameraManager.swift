@@ -165,13 +165,21 @@ struct HALDCLUTParser {
 
 class CameraManager: NSObject, ObservableObject {
     @MainActor @Published var currentFrame: CGImage?
+    // Rendered output (filters + crop), only produced while the pop-out window is open
+    @MainActor @Published var outputFrame: CGImage?
     @MainActor @Published var isRunning = false
     @MainActor @Published var permissionGranted = false
     @MainActor @Published var availableCameras: [AVCaptureDevice] = []
     @MainActor @Published var selectedCamera: AVCaptureDevice?
 
+    // Whether processed frames are sent to the virtual camera. Only changed by the user.
+    @MainActor @Published var isStreaming = false {
+        didSet { updateCameraState() }
+    }
+
     // Track what's requesting the camera
     @MainActor private var previewWindowIsOpen = false
+    @MainActor private var outputWindowIsOpen = false
     @MainActor private var externalAppIsStreaming = false
 
     // Adjustment controls (persisted with debouncing for slider drags)
@@ -197,19 +205,8 @@ class CameraManager: NSObject, ObservableObject {
         didSet { saveSettingsDebounced() }
     }
 
-    // Zoom and crop controls (persisted with debouncing)
-    @MainActor @Published var zoomLevel: Double = 1.0 {    // 1.0 to 4.0
-        didSet {
-            // Clamp crop position to valid range (-1 to 1)
-            cropOffsetX = max(-1.0, min(1.0, cropOffsetX))
-            cropOffsetY = max(-1.0, min(1.0, cropOffsetY))
-            saveSettingsDebounced()
-        }
-    }
-    @MainActor @Published var cropOffsetX: Double = 0.0 {  // -1.0 to 1.0 (normalized)
-        didSet { saveSettingsDebounced() }
-    }
-    @MainActor @Published var cropOffsetY: Double = 0.0 {  // -1.0 to 1.0 (normalized)
+    // Output boundary, dragged in the preview (persisted with debouncing)
+    @MainActor @Published var cropRegion: CropRegion = .full {
         didSet { saveSettingsDebounced() }
     }
 
@@ -252,9 +249,7 @@ class CameraManager: NSObject, ObservableObject {
         static let filter = "celluloid.filter"
         static let selectedCameraID = "celluloid.selectedCameraID"
         static let selectedLUT = "celluloid.selectedLUT"
-        static let zoomLevel = "celluloid.zoomLevel"
-        static let cropOffsetX = "celluloid.cropOffsetX"
-        static let cropOffsetY = "celluloid.cropOffsetY"
+        static let cropRegion = "celluloid.cropRegion"
     }
 
     // Flag to prevent saving while loading
@@ -405,14 +400,8 @@ class CameraManager: NSObject, ObservableObject {
         if defaults.object(forKey: SettingsKey.vignette) != nil {
             vignette = defaults.double(forKey: SettingsKey.vignette)
         }
-        if defaults.object(forKey: SettingsKey.zoomLevel) != nil {
-            zoomLevel = defaults.double(forKey: SettingsKey.zoomLevel)
-        }
-        if defaults.object(forKey: SettingsKey.cropOffsetX) != nil {
-            cropOffsetX = defaults.double(forKey: SettingsKey.cropOffsetX)
-        }
-        if defaults.object(forKey: SettingsKey.cropOffsetY) != nil {
-            cropOffsetY = defaults.double(forKey: SettingsKey.cropOffsetY)
+        if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
+            cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
         }
         if let filterName = defaults.string(forKey: SettingsKey.filter),
            let filter = FilterType(rawValue: filterName) {
@@ -435,9 +424,7 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(temperature, forKey: SettingsKey.temperature)
         defaults.set(sharpness, forKey: SettingsKey.sharpness)
         defaults.set(vignette, forKey: SettingsKey.vignette)
-        defaults.set(zoomLevel, forKey: SettingsKey.zoomLevel)
-        defaults.set(cropOffsetX, forKey: SettingsKey.cropOffsetX)
-        defaults.set(cropOffsetY, forKey: SettingsKey.cropOffsetY)
+        defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
         defaults.set(selectedFilter.rawValue, forKey: SettingsKey.filter)
         defaults.set(selectedLUT, forKey: SettingsKey.selectedLUT)
     }
@@ -630,9 +617,7 @@ class CameraManager: NSObject, ObservableObject {
         temperature = 6500
         sharpness = 0.0
         vignette = 0.0
-        zoomLevel = 1.0
-        cropOffsetX = 0.0
-        cropOffsetY = 0.0
+        cropRegion = .full
         selectedFilter = .none
     }
 
@@ -806,11 +791,24 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     @MainActor
+    func outputWindowOpened() {
+        outputWindowIsOpen = true
+        updateCameraState()
+    }
+
+    @MainActor
+    func outputWindowClosed() {
+        outputWindowIsOpen = false
+        outputFrame = nil
+        updateCameraState()
+    }
+
+    @MainActor
     private func updateCameraState() {
-        // Keep running if: preview is open OR external app is streaming
-        // Note: isConnectedToSinkStream is just a communication channel state, not a reason to keep camera on
-        let shouldBeRunning = previewWindowIsOpen || externalAppIsStreaming
-        logger.info("updateCameraState: shouldBeRunning=\(shouldBeRunning), previewWindowIsOpen=\(self.previewWindowIsOpen), externalAppIsStreaming=\(self.externalAppIsStreaming), isRunning=\(self.isRunning), permissionGranted=\(self.permissionGranted)")
+        // Keep running if: preview or output window is open OR the user started streaming.
+        // An external app opening the virtual camera no longer starts it; output is manual.
+        let shouldBeRunning = previewWindowIsOpen || outputWindowIsOpen || isStreaming
+        logger.info("updateCameraState: shouldBeRunning=\(shouldBeRunning), previewWindowIsOpen=\(self.previewWindowIsOpen), outputWindowIsOpen=\(self.outputWindowIsOpen), isStreaming=\(self.isStreaming), externalAppIsStreaming=\(self.externalAppIsStreaming), isRunning=\(self.isRunning), permissionGranted=\(self.permissionGranted)")
 
         if shouldBeRunning && !isRunning && permissionGranted {
             logger.info("Starting camera session...")
@@ -821,48 +819,36 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// Apply zoom and crop to an already-filtered image
+    /// Fit the crop region into the output frame, centered, with black outside it
     @MainActor
-    private func applyZoomAndCrop(to image: CIImage) -> CIImage {
-        guard zoomLevel > 1.0 else { return image }
+    private func applyCrop(to image: CIImage) -> CIImage {
+        let extent = image.extent
+        let outputWidth = CGFloat(CelluloidShared.width)
+        let outputHeight = CGFloat(CelluloidShared.height)
 
-        var outputImage = image
-        let imageWidth = outputImage.extent.width
-        let imageHeight = outputImage.extent.height
+        // CIImage has Y=0 at bottom, the region has Y=0 at top
+        let cropRect = CGRect(
+            x: extent.minX + cropRegion.x * extent.width,
+            y: extent.minY + (1 - cropRegion.maxY) * extent.height,
+            width: cropRegion.width * extent.width,
+            height: cropRegion.height * extent.height
+        )
 
-        // The visible area is 1/zoomLevel of the original
-        let croppedWidth = imageWidth / zoomLevel
-        let croppedHeight = imageHeight / zoomLevel
+        let scale = min(outputWidth / cropRect.width, outputHeight / cropRect.height)
+        let offsetX = (outputWidth - cropRect.width * scale) / 2
+        let offsetY = (outputHeight - cropRect.height * scale) / 2
 
-        // Calculate center position with offsets
-        // Offsets are normalized (-1 to 1), convert to pixel space
-        let maxOffsetX = (imageWidth - croppedWidth) / 2
-        let maxOffsetY = (imageHeight - croppedHeight) / 2
-        let centerX = imageWidth / 2 + cropOffsetX * maxOffsetX
-        // Negate cropOffsetY because CIImage has Y=0 at bottom, but UI has Y=0 at top
-        let centerY = imageHeight / 2 - cropOffsetY * maxOffsetY
+        let fitted = image
+            .cropped(to: cropRect)
+            .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: offsetX, y: offsetY))
 
-        // Calculate crop rectangle
-        let cropX = centerX - croppedWidth / 2
-        let cropY = centerY - croppedHeight / 2
-        let cropRect = CGRect(x: cropX, y: cropY, width: croppedWidth, height: croppedHeight)
-
-        // Crop to the desired area
-        outputImage = outputImage.cropped(to: cropRect)
-
-        // After cropping, the image extent is still at (cropX, cropY)
-        // We need to translate it to origin (0,0) before scaling
-        outputImage = outputImage.transformed(by: CGAffineTransform(translationX: -cropX, y: -cropY))
-
-        // Scale back to original size (this creates the zoom effect)
-        let scaleX = imageWidth / croppedWidth
-        let scaleY = imageHeight / croppedHeight
-        outputImage = outputImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-
-        return outputImage
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight))
+        return fitted.composited(over: black)
     }
 
-    /// Apply color filters only (no zoom) - call once per frame
+    /// Apply color filters only (no crop) - call once per frame
     @MainActor
     private func applyColorFilters(to image: CIImage) -> CIImage {
         var outputImage = image
@@ -1265,11 +1251,11 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             // Apply color filters ONCE (shared between preview and output)
             let filteredImage = self.applyColorFilters(to: ciImage)
 
-            // Preview uses filtered image without zoom (shows full frame with crop overlay)
+            // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage
 
-            // Output applies zoom/crop on top of the filtered image
-            let outputImage = self.applyZoomAndCrop(to: filteredImage)
+            // Output applies the crop region on top of the filtered image (already output-sized)
+            let outputImage = self.applyCrop(to: filteredImage)
 
             let outputWidth = CGFloat(CelluloidShared.width)
             let outputHeight = CGFloat(CelluloidShared.height)
@@ -1291,8 +1277,8 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
                 }
             }
 
-            // Render output image (with zoom) for virtual camera
-            if let outputBuffer = self.getPooledPixelBuffer() {
+            // Render output image (with crop) for the virtual camera and/or the pop-out window
+            if self.isStreaming || self.outputWindowIsOpen, let outputBuffer = self.getPooledPixelBuffer() {
                 let outputScaleX = outputWidth / outputImage.extent.width
                 let outputScaleY = outputHeight / outputImage.extent.height
                 let scaledOutput = outputImage.transformed(by: CGAffineTransform(scaleX: outputScaleX, y: outputScaleY))
@@ -1304,7 +1290,12 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
                     colorSpace: CGColorSpaceCreateDeviceRGB()
                 )
 
-                // Send to sink stream
+                if self.outputWindowIsOpen {
+                    self.outputFrame = self.createCGImage(from: outputBuffer)
+                }
+
+                // Send to sink stream, only while streaming
+                guard self.isStreaming else { return }
                 nonisolated(unsafe) let sendBuffer = outputBuffer
                 self.sinkConnectionQueue.async { [weak self] in
                     guard let self = self else { return }

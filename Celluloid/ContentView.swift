@@ -11,6 +11,8 @@ import ServiceManagement
 struct ContentView: View {
     @EnvironmentObject var cameraManager: CameraManager
     @ObservedObject var extensionManager = ExtensionManager.shared
+    @ObservedObject private var panelController = PanelController.shared
+    @ObservedObject private var outputWindow = OutputWindowController.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -21,6 +23,22 @@ struct ContentView: View {
                     .font(.headline)
                 Spacer()
                 Button(action: {
+                    panelController.togglePin()
+                }) {
+                    Image(systemName: panelController.isPinned ? "pin.fill" : "pin")
+                        .foregroundColor(panelController.isPinned ? .accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(panelController.isPinned ? "Unpin" : "Keep on top")
+                Button(action: {
+                    panelController.hide()
+                }) {
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Hide to menu bar")
+                Button(action: {
                     NSApplication.shared.terminate(nil)
                 }) {
                     Image(systemName: "xmark.circle.fill")
@@ -30,6 +48,9 @@ struct ContentView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .allowsWindowActivationEvents(true)
 
             Divider()
 
@@ -50,19 +71,45 @@ struct ContentView: View {
                             CropOverlayView(cameraManager: cameraManager)
                                 .scaleEffect(x: -1, y: 1)
                         }
+                        // Outside the mirrored layers so the dot stays top-left
+                        .overlay(alignment: .topLeading) {
+                            if cameraManager.isStreaming {
+                                BreathingDot()
+                                    .padding(8)
+                            }
+                        }
                         .frame(width: 320, height: 180)
                         .cornerRadius(8)
                         .padding()
 
-                        // Zoom slider (below video, above camera selector)
-                        AdjustmentSlider(
-                            title: "Zoom",
-                            value: $cameraManager.zoomLevel,
-                            range: 1.0...4.0,
-                            icon: "magnifyingglass"
-                        )
-                        .padding(.horizontal)
+                        // Virtual camera output toggle and output pop-out (centered below video)
+                        HStack {
+                            Button(action: {
+                                cameraManager.isStreaming.toggle()
+                            }) {
+                                Label(
+                                    cameraManager.isStreaming ? "Stop Streaming" : "Start Streaming",
+                                    systemImage: cameraManager.isStreaming ? "stop.fill" : "play.fill"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button(action: {
+                                outputWindow.toggle(cameraManager: cameraManager)
+                            }) {
+                                Label(
+                                    outputWindow.isOpen ? "Close Pop Out" : "Pop Out",
+                                    systemImage: outputWindow.isOpen ? "pip.exit" : "pip.enter"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         .padding(.bottom, 8)
+
+                        // Crop presets (below video, above camera selector)
+                        CropPresetsRow(cameraManager: cameraManager)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
 
                         // Camera selector
                         if cameraManager.availableCameras.count > 1 {
@@ -181,12 +228,26 @@ struct ContentView: View {
             }
         }
         .frame(width: 360, height: 700)
-        .onAppear {
-            cameraManager.previewWindowOpened()
-        }
-        .onDisappear {
-            cameraManager.previewWindowClosed()
-        }
+    }
+}
+
+/// Red recording dot that slowly pulses while streaming (static when Reduce Motion is on)
+struct BreathingDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(Color.red)
+            .frame(width: 10, height: 10)
+            .opacity(dimmed ? 0.3 : 1.0)
+            .accessibilityLabel("Streaming")
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                    dimmed = true
+                }
+            }
     }
 }
 
@@ -210,92 +271,121 @@ struct CameraPreviewView: View {
 
 struct CropOverlayView: View {
     @ObservedObject var cameraManager: CameraManager
-    @State private var isDragging = false
-    @State private var dragStartOffsetX: Double = 0.0
-    @State private var dragStartOffsetY: Double = 0.0
-    
-    // Drag sensitivity - controls responsiveness of drag gesture
-    private let dragSensitivity: CGFloat = 1.0
-    
+
+    private enum DragMode {
+        case move
+        case resize(CropRegion.Edges)
+    }
+    @State private var dragMode: DragMode?
+    @State private var dragStartRegion = CropRegion.full
+
+    // How close (in points) a drag has to start to an edge to grab it
+    private let edgeTolerance: CGFloat = 10
+    private let handleSize: CGFloat = 8
+
     var body: some View {
         GeometryReader { geometry in
+            let region = cameraManager.cropRegion
+            let rect = CGRect(
+                x: region.x * geometry.size.width,
+                y: region.y * geometry.size.height,
+                width: region.width * geometry.size.width,
+                height: region.height * geometry.size.height
+            )
+
             ZStack {
-                // Semi-transparent overlay showing zoom is active
-                if cameraManager.zoomLevel > 1.0 {
-                    // Dimmed area outside crop
-                    Rectangle()
-                        .fill(Color.black.opacity(0.3))
-                    
-                    // Calculate crop rectangle position
-                    let cropWidth = geometry.size.width / cameraManager.zoomLevel
-                    let cropHeight = geometry.size.height / cameraManager.zoomLevel
-                    let maxOffsetX = (geometry.size.width - cropWidth) / 2
-                    let maxOffsetY = (geometry.size.height - cropHeight) / 2
-                    let centerX = geometry.size.width / 2 + cameraManager.cropOffsetX * maxOffsetX
-                    let centerY = geometry.size.height / 2 + cameraManager.cropOffsetY * maxOffsetY
+                // Boundary frame
+                Rectangle()
+                    .strokeBorder(Color.white, lineWidth: 2)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
 
-                    // Clear rectangle showing the crop area
+                // Corner handles
+                ForEach(Array([
+                    CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                    CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY)
+                ].enumerated()), id: \.offset) { _, corner in
                     Rectangle()
-                        .fill(.clear)
-                        .frame(width: cropWidth, height: cropHeight)
-                        .position(x: centerX, y: centerY)
-                        .blendMode(.destinationOut)
-                    
-                    // Crop frame border
-                    Rectangle()
-                        .strokeBorder(Color.white, lineWidth: 2)
-                        .frame(width: cropWidth, height: cropHeight)
-                        .position(x: centerX, y: centerY)
-
-                    // Center crosshair for better visual feedback
-                    Path { path in
-                        path.move(to: CGPoint(x: centerX - 10, y: centerY))
-                        path.addLine(to: CGPoint(x: centerX + 10, y: centerY))
-                        path.move(to: CGPoint(x: centerX, y: centerY - 10))
-                        path.addLine(to: CGPoint(x: centerX, y: centerY + 10))
-                    }
-                    .stroke(Color.white, lineWidth: 1)
+                        .fill(Color.white)
+                        .frame(width: handleSize, height: handleSize)
+                        .position(
+                            x: min(max(corner.x, handleSize / 2), geometry.size.width - handleSize / 2),
+                            y: min(max(corner.y, handleSize / 2), geometry.size.height - handleSize / 2)
+                        )
                 }
             }
-            .compositingGroup()
+            .contentShape(Rectangle())
             .gesture(
-                DragGesture()
+                DragGesture(minimumDistance: 1)
                     .onChanged { value in
-                        if cameraManager.zoomLevel > 1.0 {
-                            if !isDragging {
-                                // Store the starting position when drag begins
-                                isDragging = true
-                                dragStartOffsetX = cameraManager.cropOffsetX
-                                dragStartOffsetY = cameraManager.cropOffsetY
-                            }
-
-                            // Offset range is -1 to 1, allowing crop to reach edges
-                            let maxNormalizedOffset = 1.0
-                            
-                            // Convert drag translation to normalized offset change
-                            let cropWidth = geometry.size.width / cameraManager.zoomLevel
-                            let cropHeight = geometry.size.height / cameraManager.zoomLevel
-                            let maxOffsetX = (geometry.size.width - cropWidth) / 2
-                            let maxOffsetY = (geometry.size.height - cropHeight) / 2
-                            
-                            if maxOffsetX > 0 {
-                                // Calculate offset change from drag start position
-                                let deltaX = (value.translation.width / maxOffsetX) * dragSensitivity
-                                let newOffsetX = dragStartOffsetX + deltaX
-                                cameraManager.cropOffsetX = max(-maxNormalizedOffset, min(maxNormalizedOffset, newOffsetX))
-                            }
-                            if maxOffsetY > 0 {
-                                // Calculate offset change from drag start position
-                                let deltaY = (value.translation.height / maxOffsetY) * dragSensitivity
-                                let newOffsetY = dragStartOffsetY + deltaY
-                                cameraManager.cropOffsetY = max(-maxNormalizedOffset, min(maxNormalizedOffset, newOffsetY))
-                            }
+                        if dragMode == nil {
+                            dragStartRegion = cameraManager.cropRegion
+                            dragMode = mode(at: value.startLocation, in: rect)
+                        }
+                        let dx = value.translation.width / geometry.size.width
+                        let dy = value.translation.height / geometry.size.height
+                        switch dragMode {
+                        case .move:
+                            cameraManager.cropRegion = dragStartRegion.moved(dx: dx, dy: dy)
+                        case .resize(let edges):
+                            cameraManager.cropRegion = dragStartRegion.resized(edges, dx: dx, dy: dy)
+                        case nil:
+                            break
                         }
                     }
                     .onEnded { _ in
-                        isDragging = false
+                        dragMode = nil
                     }
             )
+        }
+    }
+
+    /// Near an edge or corner resizes, inside moves, outside does nothing
+    private func mode(at point: CGPoint, in rect: CGRect) -> DragMode? {
+        guard rect.insetBy(dx: -edgeTolerance, dy: -edgeTolerance).contains(point) else { return nil }
+        var edges: CropRegion.Edges = []
+        if abs(point.x - rect.minX) <= edgeTolerance { edges.insert(.left) }
+        if abs(point.x - rect.maxX) <= edgeTolerance { edges.insert(.right) }
+        if abs(point.y - rect.minY) <= edgeTolerance { edges.insert(.top) }
+        if abs(point.y - rect.maxY) <= edgeTolerance { edges.insert(.bottom) }
+        // A tiny box can be within tolerance of both opposite edges; prefer the nearer one
+        if edges.contains([.left, .right]) {
+            edges.remove(abs(point.x - rect.minX) < abs(point.x - rect.maxX) ? .right : .left)
+        }
+        if edges.contains([.top, .bottom]) {
+            edges.remove(abs(point.y - rect.minY) < abs(point.y - rect.maxY) ? .bottom : .top)
+        }
+        return edges.isEmpty ? .move : .resize(edges)
+    }
+}
+
+/// Snap the boundary to a common aspect ratio
+struct CropPresetsRow: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    private let presets: [(label: String, aspect: Double)] = [
+        ("1:1", 1.0),
+        ("16:9", 16.0 / 9.0),
+        ("9:16", 9.0 / 16.0)
+    ]
+    // The preview and output frame are 16:9
+    private let frameAspect = Double(CelluloidShared.width) / Double(CelluloidShared.height)
+
+    var body: some View {
+        HStack {
+            Image(systemName: "crop")
+                .frame(width: 20)
+                .foregroundColor(.secondary)
+            Text("Crop")
+                .font(.caption)
+            Spacer()
+            ForEach(presets, id: \.label) { preset in
+                Button(preset.label) {
+                    cameraManager.cropRegion = cameraManager.cropRegion.withAspect(preset.aspect, frameAspect: frameAspect)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
     }
 }
