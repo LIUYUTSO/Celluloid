@@ -557,6 +557,36 @@ struct CelluloidTests {
         #expect(square.y == 0)
     }
 
+    /// Reads one BGRA pixel (x from left, y from top) of an image rendered at the given size
+    private func pixel(_ image: CIImage, size: CGSize, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+        var data = [UInt8](repeating: 0, count: Int(size.width) * Int(size.height) * 4)
+        CIContext().render(image, toBitmap: &data, rowBytes: Int(size.width) * 4,
+                           bounds: CGRect(origin: .zero, size: size), format: .BGRA8, colorSpace: nil)
+        let i = (y * Int(size.width) + x) * 4
+        return (data[i + 2], data[i + 1], data[i])
+    }
+
+    @Test func cropFitOutputsOnlyRegionNotMaskedFrame() {
+        let size = CGSize(width: 1280, height: 720)
+        // Left half red, right half green
+        let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 720))
+        let green = CIImage(color: CIColor(red: 0, green: 1, blue: 0)).cropped(to: CGRect(x: 640, y: 0, width: 640, height: 720))
+        let source = green.composited(over: red)
+
+        // Top-right quarter of the green half: 320x360 px, should be enlarged 2x to fill the height
+        let region = CropRegion(x: 0.75, y: 0, width: 0.25, height: 0.5)
+        let output = region.fit(source, into: size)
+
+        #expect(output.extent == CGRect(origin: .zero, size: size))
+        // Centered 640 px wide pillar of green, black bars on both sides, no red anywhere
+        #expect(pixel(output, size: size, x: 640, y: 10) == (0, 255, 0))
+        #expect(pixel(output, size: size, x: 330, y: 710) == (0, 255, 0))
+        #expect(pixel(output, size: size, x: 950, y: 360) == (0, 255, 0))
+        #expect(pixel(output, size: size, x: 310, y: 360) == (0, 0, 0))
+        #expect(pixel(output, size: size, x: 970, y: 360) == (0, 0, 0))
+        #expect(pixel(output, size: size, x: 0, y: 0) == (0, 0, 0))
+    }
+
     @Test @MainActor func resetAdjustmentsResetsCrop() async {
         let manager = CameraManager()
         try? await Task.sleep(nanoseconds: 100_000_000)

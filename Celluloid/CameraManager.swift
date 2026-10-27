@@ -822,30 +822,7 @@ class CameraManager: NSObject, ObservableObject {
     /// Fit the crop region into the output frame, centered, with black outside it
     @MainActor
     private func applyCrop(to image: CIImage) -> CIImage {
-        let extent = image.extent
-        let outputWidth = CGFloat(CelluloidShared.width)
-        let outputHeight = CGFloat(CelluloidShared.height)
-
-        // CIImage has Y=0 at bottom, the region has Y=0 at top
-        let cropRect = CGRect(
-            x: extent.minX + cropRegion.x * extent.width,
-            y: extent.minY + (1 - cropRegion.maxY) * extent.height,
-            width: cropRegion.width * extent.width,
-            height: cropRegion.height * extent.height
-        )
-
-        let scale = min(outputWidth / cropRect.width, outputHeight / cropRect.height)
-        let offsetX = (outputWidth - cropRect.width * scale) / 2
-        let offsetY = (outputHeight - cropRect.height * scale) / 2
-
-        let fitted = image
-            .cropped(to: cropRect)
-            .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
-            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            .transformed(by: CGAffineTransform(translationX: offsetX, y: offsetY))
-
-        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight))
-        return fitted.composited(over: black)
+        cropRegion.fit(image, into: CGSize(width: CelluloidShared.width, height: CelluloidShared.height))
     }
 
     /// Apply color filters only (no crop) - call once per frame
