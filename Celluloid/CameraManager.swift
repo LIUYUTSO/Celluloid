@@ -16,151 +16,15 @@ import Metal
 private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "CameraManager")
 
 // Shared constants for frame format
+extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
+    }
+}
+
 struct CelluloidShared {
     static let width = 1280
     static let height = 720
-}
-
-// MARK: - HALD CLUT Constants
-struct HALDConstants {
-    static let imageSize = 512       // 512x512 HALD image
-    static let cubeDimension = 64    // 64x64x64 color cube
-    static let gridSize = 8          // 8x8 grid of 64x64 blocks
-}
-
-// MARK: - LUT Info
-struct LUTInfo: Hashable, Identifiable {
-    let name: String
-    let subdirectory: String?  // Subdirectory path relative to bundle resources (e.g., "LUT_pack" or "LUT_pack/Film Presets")
-    let fileExtension: String  // "cube" or "png"
-    
-    // Use composite ID to ensure uniqueness (subdirectory is always set in our usage)
-    var id: String { "\(subdirectory ?? "")/\(name).\(fileExtension)" }
-}
-
-// MARK: - Cube LUT Parser (Testable)
-struct CubeLUTParser {
-    enum ParseError: Error, Equatable {
-        case emptyFile
-        case missingLUTSize
-        case invalidLUTSize
-        case incorrectValueCount(expected: Int, actual: Int)
-        case invalidRGBValues
-    }
-
-    struct ParseResult {
-        let dimension: Int
-        let data: Data
-    }
-
-    /// Parse a .cube file content and return the LUT data
-    static func parse(_ content: String) -> Result<ParseResult, ParseError> {
-        let lines = content.components(separatedBy: .newlines)
-        var dimension = 0
-        var cubeValues: [Float] = []
-        var hasContent = false
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            // Skip empty lines and comments/metadata
-            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix("TITLE") ||
-               trimmed.hasPrefix("DOMAIN_MIN") || trimmed.hasPrefix("DOMAIN_MAX") {
-                continue
-            }
-
-            hasContent = true
-
-            // Parse LUT size
-            if trimmed.hasPrefix("LUT_3D_SIZE") {
-                let parts = trimmed.split(separator: " ")
-                if parts.count >= 2, let size = Int(parts[1]), size > 0 {
-                    dimension = size
-                } else {
-                    return .failure(.invalidLUTSize)
-                }
-                continue
-            }
-
-            // Parse RGB values
-            let components = trimmed.split(separator: " ").compactMap { Float($0) }
-            if components.count >= 3 {
-                cubeValues.append(components[0])
-                cubeValues.append(components[1])
-                cubeValues.append(components[2])
-                cubeValues.append(1.0)  // Alpha
-            }
-        }
-
-        if !hasContent {
-            return .failure(.emptyFile)
-        }
-
-        guard dimension > 0 else {
-            return .failure(.missingLUTSize)
-        }
-
-        let expectedCount = dimension * dimension * dimension * 4
-        guard cubeValues.count == expectedCount else {
-            return .failure(.incorrectValueCount(expected: expectedCount, actual: cubeValues.count))
-        }
-
-        let data = Data(bytes: cubeValues, count: cubeValues.count * MemoryLayout<Float>.size)
-        return .success(ParseResult(dimension: dimension, data: data))
-    }
-}
-
-// MARK: - HALD CLUT Parser (Testable)
-struct HALDCLUTParser {
-    enum ParseError: Error, Equatable {
-        case invalidImageSize(width: Int, height: Int)
-        case failedToCreateContext
-        case failedToLoadImage
-    }
-
-    struct ParseResult {
-        let dimension: Int
-        let data: Data
-    }
-
-    /// Validate HALD image dimensions
-    static func validateDimensions(width: Int, height: Int) -> Bool {
-        return width == HALDConstants.imageSize && height == HALDConstants.imageSize
-    }
-
-    /// Convert pixel data from a 512x512 HALD image to color cube data
-    static func convertPixelData(_ pixelData: [UInt8], width: Int, height: Int) -> Result<ParseResult, ParseError> {
-        guard validateDimensions(width: width, height: height) else {
-            return .failure(.invalidImageSize(width: width, height: height))
-        }
-
-        let dimension = HALDConstants.cubeDimension
-        let gridSize = HALDConstants.gridSize
-        let bytesPerPixel = 4
-        var cubeData = [Float](repeating: 0, count: dimension * dimension * dimension * 4)
-
-        for b in 0..<dimension {
-            for g in 0..<dimension {
-                for r in 0..<dimension {
-                    // Calculate position in HALD image
-                    let blockX = (b % gridSize) * dimension + r
-                    let blockY = (b / gridSize) * dimension + g
-
-                    let pixelIndex = (blockY * width + blockX) * bytesPerPixel
-                    let cubeIndex = (b * dimension * dimension + g * dimension + r) * 4
-
-                    // Normalize to 0-1 range
-                    cubeData[cubeIndex + 0] = Float(pixelData[pixelIndex + 0]) / 255.0  // R
-                    cubeData[cubeIndex + 1] = Float(pixelData[pixelIndex + 1]) / 255.0  // G
-                    cubeData[cubeIndex + 2] = Float(pixelData[pixelIndex + 2]) / 255.0  // B
-                    cubeData[cubeIndex + 3] = 1.0  // A
-                }
-            }
-        }
-
-        let data = Data(bytes: cubeData, count: cubeData.count * MemoryLayout<Float>.size)
-        return .success(ParseResult(dimension: dimension, data: data))
-    }
 }
 
 class CameraManager: NSObject, ObservableObject {
@@ -170,11 +34,71 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor @Published var isRunning = false
     @MainActor @Published var permissionGranted = false
     @MainActor @Published var availableCameras: [AVCaptureDevice] = []
-    @MainActor @Published var selectedCamera: AVCaptureDevice?
+    @MainActor @Published private(set) var selectedSource: VideoSource?
+
+    /// A Mac camera, or a DroidCam phone streaming MJPEG over Wi-Fi
+    enum VideoSource: Hashable {
+        case camera(uniqueID: String)
+        case droidCam
+
+        /// Stable key for persisting the selection and per-source rotation
+        var settingsID: String {
+            switch self {
+            case .camera(let uniqueID): return "camera:\(uniqueID)"
+            case .droidCam: return "droidcam"
+            }
+        }
+
+        init?(settingsID: String) {
+            if settingsID == "droidcam" {
+                self = .droidCam
+            } else if settingsID.hasPrefix("camera:") {
+                self = .camera(uniqueID: String(settingsID.dropFirst("camera:".count)))
+            } else {
+                return nil
+            }
+        }
+    }
+
+    @MainActor var selectedCamera: AVCaptureDevice? {
+        guard case .camera(let uniqueID) = selectedSource else { return nil }
+        return availableCameras.first { $0.uniqueID == uniqueID }
+    }
+
+    @MainActor var hasUsableVideoSource: Bool {
+        switch selectedSource {
+        case .camera:
+            return selectedCamera != nil
+        case .droidCam:
+            return true
+        case nil:
+            return false
+        }
+    }
+
+    // DroidCam address as typed (IP:port), persisted
+    @MainActor @Published var droidCamAddress = "10.0.0.109:4747" {
+        didSet { UserDefaults.standard.set(droidCamAddress, forKey: SettingsKey.droidCamAddress) }
+    }
+    @MainActor @Published private(set) var droidCamConnected = false
+    private var droidCamClient: DroidCamClient?  // Only touched on sessionQueue
+
+    // Clockwise rotation of the current source (0, 90, 180, 270), remembered per source
+    @MainActor @Published private(set) var rotation = 0
+    @MainActor private var sourceRotations: [String: Int] = [:]
+
+    // Width / height of the (rotated) source frame, so the preview and crop presets match it
+    @MainActor @Published private(set) var sourceAspect = Double(CelluloidShared.width) / Double(CelluloidShared.height)
 
     // Whether processed frames are sent to the virtual camera. Only changed by the user.
     @MainActor @Published var isStreaming = false {
-        didSet { updateCameraState() }
+        didSet {
+            // Black out the virtual camera before the session can stop, so it doesn't freeze on the last frame
+            if oldValue && !isStreaming {
+                sendBlackFrame()
+            }
+            updateCameraState()
+        }
     }
 
     // Track what's requesting the camera
@@ -182,26 +106,29 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor private var outputWindowIsOpen = false
     @MainActor private var externalAppIsStreaming = false
 
+    // Slider ranges, kept narrow around the defaults so small moves stay subtle
+    static let contrastRange: ClosedRange<Double> = 0.9...1.1
+    static let saturationRange: ClosedRange<Double> = 0.7...1.3
+    static let temperatureRange: ClosedRange<Double> = 4500...8000
+
     // Adjustment controls (persisted with debouncing for slider drags)
-    @MainActor @Published var brightness: Double = 0.0 {  // -1.0 to 1.0
+    @MainActor @Published var contrast: Double = 1.0 {    // contrastRange
         didSet { saveSettingsDebounced() }
     }
-    @MainActor @Published var contrast: Double = 1.0 {    // 0.25 to 4.0
-        didSet { saveSettingsDebounced() }
-    }
-    @MainActor @Published var saturation: Double = 1.0 {  // 0.0 to 2.0
+    @MainActor @Published var saturation: Double = 1.0 {  // saturationRange
         didSet { saveSettingsDebounced() }
     }
     @MainActor @Published var exposure: Double = 0.0 {    // -2.0 to 2.0
         didSet { saveSettingsDebounced() }
     }
-    @MainActor @Published var temperature: Double = 6500 { // 2000 to 10000 (Kelvin)
+    @MainActor @Published var temperature: Double = 6500 { // temperatureRange (Kelvin)
         didSet { saveSettingsDebounced() }
     }
-    @MainActor @Published var sharpness: Double = 0.0 {    // 0.0 to 2.0
+    // Lifts dark areas while leaving highlights alone, for low light
+    @MainActor @Published var shadows: Double = 0.0 {      // 0.0 to 1.0
         didSet { saveSettingsDebounced() }
     }
-    @MainActor @Published var vignette: Double = 0.0 {     // 0.0 to 1.0
+    @MainActor @Published var noiseReduction: Double = 0.0 { // 0.0 (off) to 1.0
         didSet { saveSettingsDebounced() }
     }
 
@@ -210,45 +137,17 @@ class CameraManager: NSObject, ObservableObject {
         didSet { saveSettingsDebounced() }
     }
 
-    // Filter (persisted)
-    @MainActor @Published var selectedFilter: FilterType = .none {
-        didSet { saveSettings() }
-    }
-
-    // LUT support
-    @MainActor @Published var availableLUTs: [LUTInfo] = []
-    @MainActor @Published var selectedLUT: String? = nil {
-        didSet {
-            if let lutName = selectedLUT {
-                loadLUT(named: lutName)
-            } else {
-                currentLUTData = nil
-                currentLUTDimension = 64
-            }
-            saveSettings()
-        }
-    }
-    @MainActor private var currentLUTData: Data?
-    
-    // Helper to find LUT info by name
-    @MainActor
-    private func lutInfo(for name: String) -> LUTInfo? {
-        availableLUTs.first { $0.name == name }
-    }
-    @MainActor private var currentLUTDimension: Int = 64
-
     // UserDefaults keys
     private enum SettingsKey {
-        static let brightness = "celluloid.brightness"
         static let contrast = "celluloid.contrast"
         static let saturation = "celluloid.saturation"
         static let exposure = "celluloid.exposure"
         static let temperature = "celluloid.temperature"
-        static let sharpness = "celluloid.sharpness"
-        static let vignette = "celluloid.vignette"
-        static let filter = "celluloid.filter"
-        static let selectedCameraID = "celluloid.selectedCameraID"
-        static let selectedLUT = "celluloid.selectedLUT"
+        static let shadows = "celluloid.shadows"
+        static let noiseReduction = "celluloid.noiseReduction"
+        static let selectedSource = "celluloid.selectedSource"
+        static let droidCamAddress = "celluloid.droidCamAddress"
+        static let sourceRotations = "celluloid.sourceRotations"
         static let cropRegion = "celluloid.cropRegion"
     }
 
@@ -278,37 +177,6 @@ class CameraManager: NSObject, ObservableObject {
     private let sinkConnectionQueue = DispatchQueue(label: "com.celluloid.sinkConnection")
 
 
-    enum FilterType: String, CaseIterable, Identifiable, Sendable {
-        case none = "None"
-        case blackMist = "Black Mist"
-        case gateWeave = "Gate Weave"
-        case halation = "Halation"
-        case noir = "Noir"
-        case chrome = "Chrome"
-        case fade = "Fade"
-        case instant = "Instant"
-        case mono = "Mono"
-        case process = "Process"
-        case tonal = "Tonal"
-        case transfer = "Transfer"
-
-        var id: String { rawValue }
-
-        var ciFilterName: String? {
-            switch self {
-            case .none, .blackMist, .gateWeave, .halation: return nil  // These are handled specially
-            case .noir: return "CIPhotoEffectNoir"
-            case .chrome: return "CIPhotoEffectChrome"
-            case .fade: return "CIPhotoEffectFade"
-            case .instant: return "CIPhotoEffectInstant"
-            case .mono: return "CIPhotoEffectMono"
-            case .process: return "CIPhotoEffectProcess"
-            case .tonal: return "CIPhotoEffectTonal"
-            case .transfer: return "CIPhotoEffectTransfer"
-            }
-        }
-    }
-
     // Darwin notification names (must match extension)
     private static let streamStartedNotification = "com.celluloid.streamStarted" as CFString
     private static let streamStoppedNotification = "com.celluloid.streamStopped" as CFString
@@ -334,7 +202,6 @@ class CameraManager: NSObject, ObservableObject {
         createPixelBufferPool()
 
         Task { @MainActor in
-            loadAvailableLUTs()
             loadSettings()
             await checkPermission()
             loadAvailableCameras()
@@ -379,36 +246,33 @@ class CameraManager: NSObject, ObservableObject {
 
         let defaults = UserDefaults.standard
 
-        if defaults.object(forKey: SettingsKey.brightness) != nil {
-            brightness = defaults.double(forKey: SettingsKey.brightness)
-        }
         if defaults.object(forKey: SettingsKey.contrast) != nil {
-            contrast = defaults.double(forKey: SettingsKey.contrast)
+            // Clamp values saved before the ranges were narrowed
+            contrast = defaults.double(forKey: SettingsKey.contrast).clamped(to: Self.contrastRange)
         }
         if defaults.object(forKey: SettingsKey.saturation) != nil {
-            saturation = defaults.double(forKey: SettingsKey.saturation)
+            saturation = defaults.double(forKey: SettingsKey.saturation).clamped(to: Self.saturationRange)
         }
         if defaults.object(forKey: SettingsKey.exposure) != nil {
             exposure = defaults.double(forKey: SettingsKey.exposure)
         }
         if defaults.object(forKey: SettingsKey.temperature) != nil {
-            temperature = defaults.double(forKey: SettingsKey.temperature)
+            temperature = defaults.double(forKey: SettingsKey.temperature).clamped(to: Self.temperatureRange)
         }
-        if defaults.object(forKey: SettingsKey.sharpness) != nil {
-            sharpness = defaults.double(forKey: SettingsKey.sharpness)
+        if defaults.object(forKey: SettingsKey.shadows) != nil {
+            shadows = defaults.double(forKey: SettingsKey.shadows)
         }
-        if defaults.object(forKey: SettingsKey.vignette) != nil {
-            vignette = defaults.double(forKey: SettingsKey.vignette)
+        if defaults.object(forKey: SettingsKey.noiseReduction) != nil {
+            noiseReduction = defaults.double(forKey: SettingsKey.noiseReduction)
         }
         if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
             cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
         }
-        if let filterName = defaults.string(forKey: SettingsKey.filter),
-           let filter = FilterType(rawValue: filterName) {
-            selectedFilter = filter
+        if let address = defaults.string(forKey: SettingsKey.droidCamAddress) {
+            droidCamAddress = address
         }
-        if let lutName = defaults.string(forKey: SettingsKey.selectedLUT) {
-            selectedLUT = lutName
+        if let rotations = defaults.dictionary(forKey: SettingsKey.sourceRotations) as? [String: Int] {
+            sourceRotations = rotations
         }
     }
 
@@ -417,16 +281,13 @@ class CameraManager: NSObject, ObservableObject {
         guard !isLoadingSettings else { return }
 
         let defaults = UserDefaults.standard
-        defaults.set(brightness, forKey: SettingsKey.brightness)
         defaults.set(contrast, forKey: SettingsKey.contrast)
         defaults.set(saturation, forKey: SettingsKey.saturation)
         defaults.set(exposure, forKey: SettingsKey.exposure)
         defaults.set(temperature, forKey: SettingsKey.temperature)
-        defaults.set(sharpness, forKey: SettingsKey.sharpness)
-        defaults.set(vignette, forKey: SettingsKey.vignette)
+        defaults.set(shadows, forKey: SettingsKey.shadows)
+        defaults.set(noiseReduction, forKey: SettingsKey.noiseReduction)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
-        defaults.set(selectedFilter.rawValue, forKey: SettingsKey.filter)
-        defaults.set(selectedLUT, forKey: SettingsKey.selectedLUT)
     }
 
     /// Debounced version of saveSettings for high-frequency updates (like drag gestures)
@@ -512,7 +373,15 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     @MainActor
+    func refreshPermissionAndSources() async {
+        await checkPermission()
+        guard permissionGranted else { return }
+        loadAvailableCameras()
+    }
+
+    @MainActor
     func loadAvailableCameras() {
+        let previousSource = selectedSource
         let discoverySession = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.builtInWideAngleCamera, .external],
             mediaType: .video,
@@ -520,14 +389,65 @@ class CameraManager: NSObject, ObservableObject {
         )
         // Filter out our own virtual camera to prevent feedback loop
         availableCameras = discoverySession.devices.filter { !$0.localizedName.contains("Celluloid") }
-        if selectedCamera == nil {
-            selectedCamera = availableCameras.first
+
+        let currentSourceIsAvailable: Bool
+        switch selectedSource {
+        case .camera(let uniqueID):
+            currentSourceIsAvailable = availableCameras.contains { $0.uniqueID == uniqueID }
+        case .droidCam:
+            currentSourceIsAvailable = true
+        case nil:
+            currentSourceIsAvailable = false
         }
+
+        let saved = UserDefaults.standard.string(forKey: SettingsKey.selectedSource).flatMap(VideoSource.init(settingsID:))
+        let savedSourceIsAvailable: Bool
+        switch saved {
+        case .camera(let uniqueID):
+            savedSourceIsAvailable = availableCameras.contains { $0.uniqueID == uniqueID }
+        case .droidCam:
+            savedSourceIsAvailable = true
+        case nil:
+            savedSourceIsAvailable = false
+        }
+
+        let preferred = currentSourceIsAvailable ? selectedSource : (savedSourceIsAvailable ? saved : nil)
+
+        if let preferred {
+            setSource(preferred)
+        } else if let first = availableCameras.first {
+            setSource(.camera(uniqueID: first.uniqueID))
+        } else {
+            selectedSource = nil
+        }
+
+        if !hasUsableVideoSource && isStreaming {
+            isStreaming = false
+        }
+
+        if previousSource != selectedSource {
+            currentFrame = nil
+            restartSessionIfRunning()
+        }
+
+        updateCameraState()
+    }
+
+    @MainActor
+    private func setSource(_ source: VideoSource) {
+        selectedSource = source
+        rotation = sourceRotations[source.settingsID] ?? 0
+        UserDefaults.standard.set(source.settingsID, forKey: SettingsKey.selectedSource)
     }
 
     @MainActor
     func startSession() {
-        guard permissionGranted, let camera = selectedCamera else { return }
+        guard permissionGranted else { return }
+        if selectedSource == .droidCam {
+            startDroidCamSession()
+            return
+        }
+        guard let camera = selectedCamera else { return }
 
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -578,6 +498,8 @@ class CameraManager: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             self.captureSession.stopRunning()
+            self.droidCamClient?.stop()
+            self.droidCamClient = nil
 
             // Reset sink stream connection state so we reconnect on next start
             self.sinkConnectionQueue.sync {
@@ -592,14 +514,38 @@ class CameraManager: NSObject, ObservableObject {
 
             Task { @MainActor [weak self] in
                 self?.isRunning = false
+                self?.droidCamConnected = false
                 logger.info("Camera session stopped, sink stream connection reset")
             }
         }
     }
 
     @MainActor
-    func switchCamera(to device: AVCaptureDevice) {
-        selectedCamera = device
+    func switchSource(to source: VideoSource) {
+        guard source != selectedSource else { return }
+        setSource(source)
+        currentFrame = nil
+        restartSessionIfRunning()
+    }
+
+    /// Reconnect after the DroidCam address was edited
+    @MainActor
+    func reconnectDroidCam() {
+        guard selectedSource == .droidCam else { return }
+        restartSessionIfRunning()
+    }
+
+    @MainActor
+    func rotateClockwise() {
+        rotation = (rotation + 90) % 360
+        if let source = selectedSource {
+            sourceRotations[source.settingsID] = rotation
+            UserDefaults.standard.set(sourceRotations, forKey: SettingsKey.sourceRotations)
+        }
+    }
+
+    @MainActor
+    private func restartSessionIfRunning() {
         if isRunning {
             stopSession()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -609,171 +555,49 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     @MainActor
+    private func startDroidCamSession() {
+        guard let client = DroidCamClient(address: droidCamAddress) else {
+            logger.error("Invalid DroidCam address: \(self.droidCamAddress)")
+            return
+        }
+        client.onFrame = { [weak self] image in
+            self?.processFrame(image)
+        }
+        client.onConnectionChange = { [weak self] connected in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.droidCamConnected = connected
+                // While reconnecting the preview shows "Connecting…" and the virtual camera goes black
+                if !connected {
+                    self.currentFrame = nil
+                    self.outputFrame = nil
+                    if self.isStreaming {
+                        self.sendBlackFrame()
+                    }
+                }
+            }
+        }
+
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.droidCamClient = client
+            client.start()
+            self.connectToSinkStream()
+            Task { @MainActor in
+                self.isRunning = true
+            }
+        }
+    }
+
+    @MainActor
     func resetAdjustments() {
-        brightness = 0.0
         contrast = 1.0
         saturation = 1.0
         exposure = 0.0
         temperature = 6500
-        sharpness = 0.0
-        vignette = 0.0
+        shadows = 0.0
+        noiseReduction = 0.0
         cropRegion = .full
-        selectedFilter = .none
-    }
-
-    // MARK: - LUT Support
-
-    /// Helper to collect LUT files from a directory
-    private func collectLUTs(from subdirectory: String, extensions: [String]) -> [LUTInfo] {
-        guard let resourcePath = Bundle.main.resourcePath else {
-            return []
-        }
-        
-        let directoryURL = URL(fileURLWithPath: resourcePath).appendingPathComponent(subdirectory)
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: directoryURL.path) else {
-            return []
-        }
-        
-        return extensions.flatMap { ext in
-            files.filter { $0.hasSuffix("." + ext) }.map { filename in
-                let name = String(filename.dropLast(ext.count + 1))  // Remove .ext safely
-                return LUTInfo(name: name,
-                              subdirectory: subdirectory,
-                              fileExtension: ext)
-            }
-        }
-    }
-
-    @MainActor
-    private func loadAvailableLUTs() {
-        var luts: [LUTInfo] = []
-
-        // Check root LUT_pack for .cube and .png files
-        luts.append(contentsOf: collectLUTs(from: "LUT_pack", extensions: ["cube", "png"]))
-        
-        // Check Film Presets
-        luts.append(contentsOf: collectLUTs(from: "LUT_pack/Film Presets", extensions: ["png"]))
-        
-        // Check Webcam Presets
-        luts.append(contentsOf: collectLUTs(from: "LUT_pack/Webcam Presets", extensions: ["png"]))
-        
-        // Check Contrast Filters
-        luts.append(contentsOf: collectLUTs(from: "LUT_pack/Contrast Filters", extensions: ["png"]))
-
-        availableLUTs = luts.sorted { $0.name < $1.name }
-    }
-
-    @MainActor
-    private func loadLUT(named name: String) {
-        // Find the LUT info with stored path
-        guard let info = lutInfo(for: name) else {
-            logger.error("LUT not found in availableLUTs: \(name)")
-            currentLUTData = nil
-            return
-        }
-        
-        // Use stored subdirectory to avoid redundant lookups
-        guard let lutURL = Bundle.main.url(forResource: info.name, 
-                                           withExtension: info.fileExtension, 
-                                           subdirectory: info.subdirectory) else {
-            logger.error("LUT file not found: \(name) in \(info.subdirectory ?? "root")")
-            currentLUTData = nil
-            return
-        }
-        
-        if info.fileExtension == "cube" {
-            loadCubeLUT(from: lutURL, name: name)
-        } else {
-            loadPNGHaldLUT(from: lutURL, name: name)
-        }
-    }
-
-    @MainActor
-    private func loadCubeLUT(from url: URL, name: String) {
-        // Move file reading and parsing to a background queue to avoid UI freezes
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-                logger.error("Failed to read .cube file: \(name)")
-                DispatchQueue.main.async {
-                    self?.currentLUTData = nil
-                }
-                return
-            }
-
-            switch CubeLUTParser.parse(content) {
-            case .success(let result):
-                logger.info("Loaded .cube LUT: \(name) (\(result.dimension)x\(result.dimension)x\(result.dimension))")
-                DispatchQueue.main.async {
-                    self?.currentLUTDimension = result.dimension
-                    self?.currentLUTData = result.data
-                }
-            case .failure(let error):
-                logger.error("Invalid .cube file '\(name)': \(String(describing: error))")
-                DispatchQueue.main.async {
-                    self?.currentLUTData = nil
-                }
-            }
-        }
-    }
-
-    @MainActor
-    private func loadPNGHaldLUT(from url: URL, name: String) {
-        guard let lutImage = NSImage(contentsOf: url),
-              let cgImage = lutImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            logger.error("Failed to load LUT image: \(name)")
-            currentLUTData = nil
-            return
-        }
-
-        let width = cgImage.width
-        let height = cgImage.height
-
-        guard HALDCLUTParser.validateDimensions(width: width, height: height) else {
-            logger.error("LUT must be \(HALDConstants.imageSize)x\(HALDConstants.imageSize), got \(width)x\(height)")
-            currentLUTData = nil
-            return
-        }
-
-        // Move the heavy conversion to a background queue
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // Create bitmap context to extract pixel data
-            let bytesPerPixel = 4
-            let bytesPerRow = width * bytesPerPixel
-            var pixelData = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
-
-            guard let context = CGContext(
-                data: &pixelData,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                DispatchQueue.main.async {
-                    logger.error("Failed to create context for LUT")
-                    self?.currentLUTData = nil
-                }
-                return
-            }
-
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-            // Use the testable parser for conversion
-            switch HALDCLUTParser.convertPixelData(pixelData, width: width, height: height) {
-            case .success(let result):
-                DispatchQueue.main.async {
-                    self?.currentLUTDimension = result.dimension
-                    self?.currentLUTData = result.data
-                    logger.info("Loaded HALD LUT: \(name)")
-                }
-            case .failure(let error):
-                DispatchQueue.main.async {
-                    logger.error("Failed to convert HALD LUT '\(name)': \(String(describing: error))")
-                    self?.currentLUTData = nil
-                }
-            }
-        }
     }
 
     // MARK: - Preview Window Control
@@ -830,10 +654,19 @@ class CameraManager: NSObject, ObservableObject {
     private func applyColorFilters(to image: CIImage) -> CIImage {
         var outputImage = image
 
-        // Apply color controls (brightness, contrast, saturation)
+        // Reduce noise first, before any brightening makes it more visible
+        if noiseReduction > 0, let noiseFilter = CIFilter(name: "CINoiseReduction") {
+            noiseFilter.setValue(outputImage, forKey: kCIInputImageKey)
+            noiseFilter.setValue(noiseReduction * 0.1, forKey: "inputNoiseLevel")  // Scale 0-1 to 0-0.1
+            noiseFilter.setValue(0.4, forKey: kCIInputSharpnessKey)  // Core Image default, keeps edges
+            if let result = noiseFilter.outputImage {
+                outputImage = result
+            }
+        }
+
+        // Apply color controls (contrast, saturation)
         if let colorControls = CIFilter(name: "CIColorControls") {
             colorControls.setValue(outputImage, forKey: kCIInputImageKey)
-            colorControls.setValue(brightness, forKey: kCIInputBrightnessKey)
             colorControls.setValue(contrast, forKey: kCIInputContrastKey)
             colorControls.setValue(saturation, forKey: kCIInputSaturationKey)
             if let result = colorControls.outputImage {
@@ -852,6 +685,16 @@ class CameraManager: NSObject, ObservableObject {
             }
         }
 
+        // Lift shadows; highlightAmount 1.0 leaves highlights unchanged
+        if shadows > 0, let shadowFilter = CIFilter(name: "CIHighlightShadowAdjust") {
+            shadowFilter.setValue(outputImage, forKey: kCIInputImageKey)
+            shadowFilter.setValue(shadows, forKey: "inputShadowAmount")
+            shadowFilter.setValue(1.0, forKey: "inputHighlightAmount")
+            if let result = shadowFilter.outputImage {
+                outputImage = result
+            }
+        }
+
         // Apply temperature adjustment
         if temperature != 6500 {
             if let tempFilter = CIFilter(name: "CITemperatureAndTint") {
@@ -865,78 +708,8 @@ class CameraManager: NSObject, ObservableObject {
             }
         }
 
-        // Apply sharpness adjustment
-        if sharpness > 0 {
-            if let sharpenFilter = CIFilter(name: "CISharpenLuminance") {
-                sharpenFilter.setValue(outputImage, forKey: kCIInputImageKey)
-                sharpenFilter.setValue(sharpness, forKey: kCIInputSharpnessKey)
-                if let result = sharpenFilter.outputImage {
-                    outputImage = result
-                }
-            }
-        }
-
-        // Apply vignette effect
-        if vignette > 0 {
-            if let vignetteFilter = CIFilter(name: "CIVignette") {
-                vignetteFilter.setValue(outputImage, forKey: kCIInputImageKey)
-                vignetteFilter.setValue(vignette * 2.0, forKey: kCIInputIntensityKey)  // Scale 0-1 to 0-2
-                vignetteFilter.setValue(1.0, forKey: kCIInputRadiusKey)
-                if let result = vignetteFilter.outputImage {
-                    outputImage = result
-                }
-            }
-        }
-
-        // Apply Black Mist filter using custom filter class
-        if selectedFilter == .blackMist {
-            let blackMist = BlackMistFilter()
-            blackMist.inputImage = outputImage
-            if let result = blackMist.outputImage {
-                outputImage = result
-            }
-        }
-
-        // Apply Gate Weave filter (film projector instability)
-        if selectedFilter == .gateWeave {
-            let gateWeave = GateWeaveFilter()
-            gateWeave.inputImage = outputImage
-            if let result = gateWeave.outputImage {
-                outputImage = result
-            }
-        }
-
-        // Apply Halation filter (red/orange glow around highlights)
-        if selectedFilter == .halation {
-            let halation = HalationFilter()
-            halation.inputImage = outputImage
-            if let result = halation.outputImage {
-                outputImage = result
-            }
-        }
-
-        // Apply photo effect filter
-        if let filterName = selectedFilter.ciFilterName,
-           let photoFilter = CIFilter(name: filterName) {
-            photoFilter.setValue(outputImage, forKey: kCIInputImageKey)
-            if let result = photoFilter.outputImage {
-                outputImage = result
-            }
-        }
-
-        // Apply LUT if selected
-        if let lutData = currentLUTData,
-           let lutFilter = CIFilter(name: "CIColorCubeWithColorSpace") {
-            lutFilter.setValue(outputImage, forKey: kCIInputImageKey)
-            lutFilter.setValue(currentLUTDimension, forKey: "inputCubeDimension")
-            lutFilter.setValue(lutData, forKey: "inputCubeData")
-            lutFilter.setValue(CGColorSpaceCreateDeviceRGB(), forKey: "inputColorSpace")
-            if let result = lutFilter.outputImage {
-                outputImage = result
-            }
-        }
-
-        return outputImage
+        // Some filters grow the extent at the edges; keep the frame size the crop math expects
+        return outputImage.cropped(to: image.extent)
     }
 
     // MARK: - CoreMediaIO Sink Stream Connection
@@ -1219,11 +992,19 @@ class CameraManager: NSObject, ObservableObject {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let inputPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        processFrame(CIImage(cvPixelBuffer: inputPixelBuffer))
+    }
 
-        let ciImage = CIImage(cvPixelBuffer: inputPixelBuffer)
-
+    /// Shared pipeline for every source: rotate, filter, preview, crop, output
+    nonisolated func processFrame(_ sourceImage: CIImage) {
         Task { @MainActor [weak self] in
             guard let self = self else { return }
+
+            let ciImage = sourceImage.rotated(clockwiseDegrees: self.rotation)
+            let aspect = ciImage.extent.width / ciImage.extent.height
+            if abs(aspect - self.sourceAspect) > 0.001 {
+                self.sourceAspect = aspect
+            }
 
             // Apply color filters ONCE (shared between preview and output)
             let filteredImage = self.applyColorFilters(to: ciImage)
@@ -1237,21 +1018,11 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             let outputWidth = CGFloat(CelluloidShared.width)
             let outputHeight = CGFloat(CelluloidShared.height)
 
-            // Render preview image to CGImage for SwiftUI
-            let previewScaleX = outputWidth / previewImage.extent.width
-            let previewScaleY = outputHeight / previewImage.extent.height
-            let scaledPreview = previewImage.transformed(by: CGAffineTransform(scaleX: previewScaleX, y: previewScaleY))
-
-            if let previewBuffer = self.getPooledPixelBuffer() {
-                self.context.render(
-                    scaledPreview,
-                    to: previewBuffer,
-                    bounds: CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight),
-                    colorSpace: CGColorSpaceCreateDeviceRGB()
-                )
-                if let cgImage = self.createCGImage(from: previewBuffer) {
-                    self.currentFrame = cgImage
-                }
+            // Render preview image to CGImage for SwiftUI, fitted into the output size without stretching
+            let previewScale = min(outputWidth / previewImage.extent.width, outputHeight / previewImage.extent.height)
+            let scaledPreview = previewImage.transformed(by: CGAffineTransform(scaleX: previewScale, y: previewScale))
+            if let cgImage = self.context.createCGImage(scaledPreview, from: scaledPreview.extent) {
+                self.currentFrame = cgImage
             }
 
             // Render output image (with crop) for the virtual camera and/or the pop-out window
@@ -1281,6 +1052,30 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
                     }
                 }
             }
+        }
+    }
+
+    /// Sends one black frame to the virtual camera. The installed extension keeps showing the last
+    /// frame it received, so this is what viewers see after streaming stops or the app quits.
+    /// Waits up to ~100 ms for the sink to accept it.
+    @MainActor
+    func sendBlackFrame() {
+        let bounds = CGRect(x: 0, y: 0, width: CelluloidShared.width, height: CelluloidShared.height)
+        guard let buffer = getPooledPixelBuffer() else { return }
+        context.render(CIImage(color: .black).cropped(to: bounds), to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        guard let sampleBuffer = createSampleBuffer(from: buffer) else { return }
+
+        nonisolated(unsafe) let blackFrame = sampleBuffer
+        sinkConnectionQueue.sync {
+            guard self.isConnectedToSinkStream else { return }
+            for _ in 0..<10 {
+                if self.readyToEnqueue {
+                    self.sendFrameToSinkStream(blackFrame)
+                    return
+                }
+                usleep(10_000)
+            }
+            logger.warning("Sink not ready, black frame not sent")
         }
     }
 

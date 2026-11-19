@@ -19,7 +19,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             // Header (fixed at top)
             HStack {
-                Text("Celluloid")
+                Text("A CAM")
                     .font(.headline)
                 Spacer()
                 Button(action: {
@@ -65,21 +65,47 @@ struct ContentView: View {
                     VStack(spacing: 0) {
                         // Camera Preview with Crop Overlay (mirrored like a mirror)
                         ZStack {
-                            CameraPreviewView(image: cameraManager.currentFrame)
-                                .scaleEffect(x: -1, y: 1)
-                            
-                            CropOverlayView(cameraManager: cameraManager)
-                                .scaleEffect(x: -1, y: 1)
+                            if cameraManager.hasUsableVideoSource {
+                                CameraPreviewView(image: cameraManager.currentFrame)
+                                    .scaleEffect(x: -1, y: 1)
+
+                                CropOverlayView(cameraManager: cameraManager)
+                                    .scaleEffect(x: -1, y: 1)
+                            } else {
+                                Color.black
+                                VStack(spacing: 8) {
+                                    Image(systemName: "video.slash")
+                                        .font(.system(size: 28))
+                                    Text(cameraManager.selectedSource == nil ? "No camera found" : "Selected camera is unavailable")
+                                        .font(.caption)
+                                    Button("Refresh Cameras") {
+                                        cameraManager.loadAvailableCameras()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .foregroundStyle(.white)
+                            }
                         }
                         // Outside the mirrored layers so the dot stays top-left
                         .overlay(alignment: .topLeading) {
-                            if cameraManager.isStreaming {
+                            if cameraManager.hasUsableVideoSource && cameraManager.isStreaming {
                                 BreathingDot()
                                     .padding(8)
                             }
                         }
-                        .frame(width: 320, height: 180)
+                        .overlay {
+                            if cameraManager.selectedSource == .droidCam && !cameraManager.droidCamConnected {
+                                Text("Connecting…")
+                                    .font(.caption)
+                                    .foregroundColor(.white)
+                                    .offset(y: 24)
+                            }
+                        }
+                        // Match the (rotated) source so the crop box lines up with the picture
+                        .aspectRatio(cameraManager.sourceAspect, contentMode: .fit)
                         .cornerRadius(8)
+                        .frame(width: 320, height: 180)
                         .padding()
 
                         // Virtual camera output toggle and output pop-out (centered below video)
@@ -93,6 +119,7 @@ struct ContentView: View {
                                 )
                             }
                             .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
 
                             Button(action: {
                                 outputWindow.toggle(cameraManager: cameraManager)
@@ -103,6 +130,7 @@ struct ContentView: View {
                                 )
                             }
                             .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
                         }
                         .padding(.bottom, 8)
 
@@ -111,18 +139,51 @@ struct ContentView: View {
                             .padding(.horizontal)
                             .padding(.bottom, 8)
 
-                        // Camera selector
-                        if cameraManager.availableCameras.count > 1 {
+                        // Source selector (Mac cameras + DroidCam) and rotation
+                        HStack {
                             Picker("Camera", selection: Binding(
-                                get: { cameraManager.selectedCamera },
-                                set: { if let device = $0 { cameraManager.switchCamera(to: device) } }
+                                get: { cameraManager.selectedSource },
+                                set: { if let source = $0 { cameraManager.switchSource(to: source) } }
                             )) {
                                 ForEach(cameraManager.availableCameras, id: \.uniqueID) { camera in
-                                    Text(camera.localizedName).tag(camera as AVCaptureDevice?)
+                                    Text(camera.localizedName)
+                                        .tag(CameraManager.VideoSource.camera(uniqueID: camera.uniqueID) as CameraManager.VideoSource?)
                                 }
+                                Text("DroidCam (Wi-Fi)")
+                                    .tag(CameraManager.VideoSource.droidCam as CameraManager.VideoSource?)
                             }
                             .pickerStyle(.menu)
+
+                            Button(action: {
+                                cameraManager.rotateClockwise()
+                            }) {
+                                Image(systemName: "rotate.right")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Rotate 90° (\(cameraManager.rotation)°)")
+
+                            Button(action: {
+                                cameraManager.loadAvailableCameras()
+                            }) {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Refresh connected cameras")
+                        }
+                        .padding(.horizontal)
+
+                        if cameraManager.selectedSource == .droidCam {
+                            HStack {
+                                TextField("IP:Port", text: $cameraManager.droidCamAddress)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit { cameraManager.reconnectDroidCam() }
+                                Circle()
+                                    .fill(cameraManager.droidCamConnected ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                    .help(cameraManager.droidCamConnected ? "Connected" : "Connecting")
+                            }
                             .padding(.horizontal)
+                            .padding(.top, 4)
                         }
 
                         Divider()
@@ -132,26 +193,14 @@ struct ContentView: View {
                         AdjustmentsSection(cameraManager: cameraManager)
                             .padding(.horizontal)
 
-                        Divider()
-                            .padding(.vertical, 8)
+                        // Virtual Camera Section, only when it needs attention (missing, approval, errors)
+                        if extensionManager.needsAttention {
+                            Divider()
+                                .padding(.vertical, 8)
 
-                        // Filters Section
-                        FiltersSection(cameraManager: cameraManager)
-                            .padding(.horizontal)
-
-                        Divider()
-                            .padding(.vertical, 8)
-
-                        // LUT Section
-                        LUTSection(cameraManager: cameraManager)
-                            .padding(.horizontal)
-
-                        // Virtual Camera Section (always show for visibility)
-                        Divider()
-                            .padding(.vertical, 8)
-
-                        VirtualCameraSection(extensionManager: extensionManager)
-                            .padding(.horizontal)
+                            VirtualCameraSection(extensionManager: extensionManager)
+                                .padding(.horizontal)
+                        }
 
                         Spacer()
                             .frame(height: 16)
@@ -212,17 +261,24 @@ struct ContentView: View {
                     Text("Camera Access Required")
                         .font(.headline)
 
-                    Text("Please grant camera access in System Settings to use Celluloid.")
+                    Text("Please grant camera access in System Settings to use A CAM.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Button("Open System Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-                            NSWorkspace.shared.open(url)
+                    HStack {
+                        Button("Open System Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                                NSWorkspace.shared.open(url)
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Check Again") {
+                            Task { await cameraManager.refreshPermissionAndSources() }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding(32)
             }
@@ -368,8 +424,6 @@ struct CropPresetsRow: View {
         ("16:9", 16.0 / 9.0),
         ("9:16", 9.0 / 16.0)
     ]
-    // The preview and output frame are 16:9
-    private let frameAspect = Double(CelluloidShared.width) / Double(CelluloidShared.height)
 
     var body: some View {
         HStack {
@@ -381,7 +435,7 @@ struct CropPresetsRow: View {
             Spacer()
             ForEach(presets, id: \.label) { preset in
                 Button(preset.label) {
-                    cameraManager.cropRegion = cameraManager.cropRegion.withAspect(preset.aspect, frameAspect: frameAspect)
+                    cameraManager.cropRegion = cameraManager.cropRegion.withAspect(preset.aspect, frameAspect: cameraManager.sourceAspect)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -399,27 +453,7 @@ struct AdjustmentsSection: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
 
-            AdjustmentSlider(
-                title: "Brightness",
-                value: $cameraManager.brightness,
-                range: -1.0...1.0,
-                icon: "sun.max"
-            )
-
-            AdjustmentSlider(
-                title: "Contrast",
-                value: $cameraManager.contrast,
-                range: 0.25...4.0,
-                icon: "circle.lefthalf.filled"
-            )
-
-            AdjustmentSlider(
-                title: "Saturation",
-                value: $cameraManager.saturation,
-                range: 0.0...2.0,
-                icon: "drop.fill"
-            )
-
+            // Low-light controls first
             AdjustmentSlider(
                 title: "Exposure",
                 value: $cameraManager.exposure,
@@ -428,24 +462,38 @@ struct AdjustmentsSection: View {
             )
 
             AdjustmentSlider(
+                title: "Shadows",
+                value: $cameraManager.shadows,
+                range: 0.0...1.0,
+                icon: "moon.fill"
+            )
+
+            AdjustmentSlider(
+                title: "Noise Reduction",
+                value: $cameraManager.noiseReduction,
+                range: 0.0...1.0,
+                icon: "aqi.low"
+            )
+
+            AdjustmentSlider(
+                title: "Contrast",
+                value: $cameraManager.contrast,
+                range: CameraManager.contrastRange,
+                icon: "circle.lefthalf.filled"
+            )
+
+            AdjustmentSlider(
+                title: "Saturation",
+                value: $cameraManager.saturation,
+                range: CameraManager.saturationRange,
+                icon: "drop.fill"
+            )
+
+            AdjustmentSlider(
                 title: "Temperature",
                 value: $cameraManager.temperature,
-                range: 2000...10000,
+                range: CameraManager.temperatureRange,
                 icon: "thermometer"
-            )
-
-            AdjustmentSlider(
-                title: "Sharpness",
-                value: $cameraManager.sharpness,
-                range: 0.0...2.0,
-                icon: "triangle"
-            )
-
-            AdjustmentSlider(
-                title: "Vignette",
-                value: $cameraManager.vignette,
-                range: 0.0...1.0,
-                icon: "circle.dashed"
             )
         }
     }
@@ -472,33 +520,6 @@ struct AdjustmentSlider: View {
                     .monospacedDigit()
             }
             Slider(value: $value, in: range)
-        }
-    }
-}
-
-struct FiltersSection: View {
-    @ObservedObject var cameraManager: CameraManager
-
-    let columns = [
-        GridItem(.adaptive(minimum: 70))
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Filters")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(CameraManager.FilterType.allCases) { filter in
-                    FilterButton(
-                        filter: filter,
-                        isSelected: cameraManager.selectedFilter == filter
-                    ) {
-                        cameraManager.selectedFilter = filter
-                    }
-                }
-            }
         }
     }
 }
@@ -569,7 +590,9 @@ struct VirtualCameraSection: View {
     }
 
     private var statusColor: Color {
-        if extensionManager.isInstalled {
+        if extensionManager.errorMessage != nil {
+            return .red
+        } else if extensionManager.isInstalled {
             return .green
         } else if extensionManager.needsCameraExtensionEnabled {
             return .orange
@@ -602,64 +625,6 @@ struct VirtualCameraSection: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
-    }
-}
-
-struct LUTSection: View {
-    @ObservedObject var cameraManager: CameraManager
-
-    // List of common photography/film acronyms that should remain uppercase in LUT preset names.
-    // Add to this list any acronyms that are expected to appear in LUT file names and should not be capitalized as regular words.
-    private let acronyms = ["CCD", "HD", "II", "BW"]
-
-    private func formatLUTName(_ name: String) -> String {
-        let words = name.replacingOccurrences(of: "_", with: " ").components(separatedBy: " ")
-        return words.map { word in
-            let upper = word.uppercased()
-            if acronyms.contains(upper) {
-                return upper
-            }
-            return word.capitalized
-        }.joined(separator: " ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Film LUTs")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-
-            Picker("LUT", selection: Binding(
-                get: { cameraManager.selectedLUT ?? "None" },
-                set: { cameraManager.selectedLUT = $0 == "None" ? nil : $0 }
-            )) {
-                Text("None").tag("None")
-                ForEach(cameraManager.availableLUTs) { lut in
-                    Text(formatLUTName(lut.name))
-                        .tag(lut.name)
-                }
-            }
-            .pickerStyle(.menu)
-        }
-    }
-}
-
-struct FilterButton: View {
-    let filter: CameraManager.FilterType
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(filter.rawValue)
-                .font(.caption)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.2))
-                .foregroundColor(isSelected ? .white : .primary)
-                .cornerRadius(6)
-        }
-        .buttonStyle(.plain)
     }
 }
 

@@ -28,4 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.cameraManager = cameraManager
         PanelController.shared.setUp(cameraManager: cameraManager)
     }
+
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        // Don't leave the virtual camera frozen on the last frame after quitting
+        if cameraManager?.isStreaming == true {
+            cameraManager?.sendBlackFrame()
+        }
+    }
 }

@@ -20,6 +20,13 @@ class ExtensionManager: NSObject, ObservableObject, OSSystemExtensionRequestDele
     @Published var isInstalled = false
     @Published var needsApproval = false
     @Published var needsCameraExtensionEnabled = false
+    // Set when an install/update request fails, cleared once the camera is found or a request succeeds
+    @Published var errorMessage: String?
+
+    /// The Virtual Camera section is only shown when something needs the user's attention
+    var needsAttention: Bool {
+        !isInstalled || needsApproval || needsCameraExtensionEnabled || errorMessage != nil
+    }
 
     private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "ExtensionManager")
     private let extensionIdentifier = "jakespurlock.Celluloid.CelluloidCameraExtension"
@@ -28,9 +35,11 @@ class ExtensionManager: NSObject, ObservableObject, OSSystemExtensionRequestDele
     override init() {
         super.init()
         checkForVirtualCamera()
-        // Auto-activate extension on launch to ensure latest version is installed
+        // Auto-activate on launch only if the virtual camera is missing. Re-activating a working
+        // camera would replace it, and fails anyway for builds without the install entitlement.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.activateExtension()
+            guard let self, !self.isInstalled, !self.needsCameraExtensionEnabled else { return }
+            self.activateExtension()
         }
         // Start periodic status checks to detect when user enables extension
         startStatusPolling()
@@ -84,6 +93,7 @@ class ExtensionManager: NSObject, ObservableObject, OSSystemExtensionRequestDele
                 self.extensionStatus = "Active"
                 self.isInstalled = true
                 self.needsCameraExtensionEnabled = false
+                self.errorMessage = nil
             } else {
                 // Check if extension is installed but not enabled
                 self.checkExtensionEnabledStatus()
@@ -169,6 +179,7 @@ class ExtensionManager: NSObject, ObservableObject, OSSystemExtensionRequestDele
             case .completed:
                 self.extensionStatus = "Installed - Restart apps to use"
                 self.isInstalled = true
+                self.errorMessage = nil
                 self.checkForVirtualCamera()
             case .willCompleteAfterReboot:
                 self.extensionStatus = "Restart required"
@@ -182,20 +193,24 @@ class ExtensionManager: NSObject, ObservableObject, OSSystemExtensionRequestDele
         logger.error("Extension request failed: \(error.localizedDescription)")
         DispatchQueue.main.async {
             let nsError = error as NSError
-            if nsError.domain == OSSystemExtensionErrorDomain {
-                switch nsError.code {
-                case 1, 3: // unsupportedParentBundleLocation - Not in /Applications
-                    self.extensionStatus = "Move app to /Applications"
-                case 4: // Missing entitlement
-                    self.extensionStatus = "Signing error"
-                case 8: // Extension not found
-                    self.extensionStatus = "Extension not found"
+            let message: String
+            if nsError.domain == OSSystemExtensionErrorDomain,
+               let code = OSSystemExtensionError.Code(rawValue: nsError.code) {
+                switch code {
+                case .unsupportedParentBundleLocation:
+                    message = "Move app to /Applications"
+                case .missingEntitlement, .codeSignatureInvalid:
+                    message = "Signing error: this build can't install the extension"
+                case .extensionNotFound:
+                    message = "Extension not found"
                 default:
-                    self.extensionStatus = "Error: \(nsError.code)"
+                    message = "Error: \(nsError.code)"
                 }
             } else {
-                self.extensionStatus = "Error"
+                message = "Error: \(error.localizedDescription)"
             }
+            self.extensionStatus = message
+            self.errorMessage = message
         }
     }
 }

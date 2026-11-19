@@ -114,12 +114,12 @@ final class PanelController: NSObject, ObservableObject {
     private func updateStatusIcon(isStreaming: Bool) {
         guard let button = statusItem?.button else { return }
         guard isStreaming else {
-            button.image = NSImage(systemSymbolName: "camera", accessibilityDescription: "Celluloid")
+            button.image = NSImage(systemSymbolName: "camera", accessibilityDescription: "A CAM")
             button.image?.isTemplate = true
             return
         }
 
-        let camera = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: "Celluloid streaming")?
+        let camera = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: "A CAM streaming")?
             .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
         let size = camera?.size ?? NSSize(width: 18, height: 14)
         let dotDiameter: CGFloat = 6
@@ -130,7 +130,7 @@ final class PanelController: NSObject, ObservableObject {
             return true
         }
         image.isTemplate = false
-        image.accessibilityDescription = "Celluloid streaming"
+        image.accessibilityDescription = "A CAM streaming"
         button.image = image
     }
 }

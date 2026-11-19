@@ -75,7 +75,7 @@ final class OutputWindowController: NSObject, ObservableObject, NSWindowDelegate
             backing: .buffered,
             defer: false
         )
-        window.title = "Celluloid Output"
+        window.title = "A CAM Output"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {

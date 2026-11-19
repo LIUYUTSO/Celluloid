@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		F5FB212F2EEB4D9000DC1D6E /* jakespurlock.Celluloid.CelluloidCameraExtension.systemextension in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F5FB21252EEB4D9000DC1D6E /* jakespurlock.Celluloid.CelluloidCameraExtension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		F5FB21602EEB700000DC1D6E /* LUT_pack in Resources */ = {isa = PBXBuildFile; fileRef = F5FB21612EEB700000DC1D6E /* LUT_pack */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -54,7 +53,6 @@
 		F5FB20BB2EEB46DB00DC1D6E /* CelluloidTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CelluloidTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F5FB20C52EEB46DB00DC1D6E /* CelluloidUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CelluloidUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F5FB21252EEB4D9000DC1D6E /* jakespurlock.Celluloid.CelluloidCameraExtension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = jakespurlock.Celluloid.CelluloidCameraExtension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
-		F5FB21612EEB700000DC1D6E /* LUT_pack */ = {isa = PBXFileReference; lastKnownFileType = folder; path = LUT_pack; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -132,7 +130,6 @@
 				F5FB20BE2EEB46DB00DC1D6E /* CelluloidTests */,
 				F5FB20C82EEB46DB00DC1D6E /* CelluloidUITests */,
 				F5FB21262EEB4D9000DC1D6E /* CelluloidCameraExtension */,
-				F5FB21612EEB700000DC1D6E /* LUT_pack */,
 				F5FB20AD2EEB46D800DC1D6E /* Products */,
 			);
 			sourceTree = "<group>";
@@ -297,7 +294,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				F5FB21602EEB700000DC1D6E /* LUT_pack in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -542,7 +538,9 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Celluloid needs camera access to apply real-time filters and adjustments to your webcam feed.";
+				INFOPLIST_KEY_CFBundleDisplayName = "A CAM";
+				INFOPLIST_KEY_NSCameraUsageDescription = "A CAM needs camera access to apply real-time adjustments to your video feed.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A CAM connects to DroidCam on your phone over the local network to use it as a video source.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -582,7 +580,9 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Celluloid needs camera access to apply real-time filters and adjustments to your webcam feed.";
+				INFOPLIST_KEY_CFBundleDisplayName = "A CAM";
+				INFOPLIST_KEY_NSCameraUsageDescription = "A CAM needs camera access to apply real-time adjustments to your video feed.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A CAM connects to DroidCam on your phone over the local network to use it as a video source.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
