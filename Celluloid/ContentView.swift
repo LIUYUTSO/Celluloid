@@ -13,6 +13,7 @@ struct ContentView: View {
     @ObservedObject var extensionManager = ExtensionManager.shared
     @ObservedObject private var panelController = PanelController.shared
     @ObservedObject private var outputWindow = OutputWindowController.shared
+    @ObservedObject private var spyRecorder = SpyRecorder.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -131,6 +132,16 @@ struct ContentView: View {
                             }
                             .buttonStyle(.bordered)
                             .disabled(!cameraManager.hasUsableVideoSource)
+
+                            Button(action: {
+                                cameraManager.spyMode.toggle()
+                            }) {
+                                Label("Spy", systemImage: spyRecorder.isRecording ? "record.circle.fill" : (cameraManager.spyMode ? "eye.fill" : "eye"))
+                                    .foregroundColor(spyRecorder.isRecording ? .red : (cameraManager.spyMode ? .accentColor : .primary))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
+                            .help(cameraManager.spyMode ? (spyRecorder.isRecording ? "Recording: preview changed" : "Spy mode on: records when the preview changes") : "Spy mode: record when the preview changes")
                         }
                         .padding(.bottom, 8)
 

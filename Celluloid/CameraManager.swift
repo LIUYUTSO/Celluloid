@@ -101,6 +101,16 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // Spy mode: keep the camera running and record the preview whenever it changes
+    @MainActor @Published var spyMode = false {
+        didSet {
+            if !spyMode {
+                SpyRecorder.shared.reset()
+            }
+            updateCameraState()
+        }
+    }
+
     // Track what's requesting the camera
     @MainActor private var previewWindowIsOpen = false
     @MainActor private var outputWindowIsOpen = false
@@ -631,7 +641,7 @@ class CameraManager: NSObject, ObservableObject {
     private func updateCameraState() {
         // Keep running if: preview or output window is open OR the user started streaming.
         // An external app opening the virtual camera no longer starts it; output is manual.
-        let shouldBeRunning = previewWindowIsOpen || outputWindowIsOpen || isStreaming
+        let shouldBeRunning = previewWindowIsOpen || outputWindowIsOpen || isStreaming || spyMode
         logger.info("updateCameraState: shouldBeRunning=\(shouldBeRunning), previewWindowIsOpen=\(self.previewWindowIsOpen), outputWindowIsOpen=\(self.outputWindowIsOpen), isStreaming=\(self.isStreaming), externalAppIsStreaming=\(self.externalAppIsStreaming), isRunning=\(self.isRunning), permissionGranted=\(self.permissionGranted)")
 
         if shouldBeRunning && !isRunning && permissionGranted {
@@ -1011,6 +1021,10 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
 
             // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage
+
+            if self.spyMode {
+                SpyRecorder.shared.process(previewImage)
+            }
 
             // Output applies the crop region on top of the filtered image (already output-sized)
             let outputImage = self.applyCrop(to: filteredImage)
