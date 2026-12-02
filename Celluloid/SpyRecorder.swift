@@ -49,7 +49,11 @@ final class SpyRecorder: ObservableObject {
         let now = CACurrentMediaTime()
         let time = CMTime(seconds: now, preferredTimescale: 600)
 
-        let moved = detectMotion(in: image, now: now)
+        // Only look for motion every referenceInterval; the frames in between are just recorded (or dropped)
+        var moved = false
+        if now - referenceTime >= referenceInterval {
+            moved = detectMotion(in: image, now: now)
+        }
         if moved {
             lastMotionTime = now
         }
@@ -105,10 +109,8 @@ final class SpyRecorder: ObservableObject {
             changed += 1
         }
 
-        if now - referenceTime >= referenceInterval {
-            reference = thumb
-            referenceTime = now
-        }
+        reference = thumb
+        referenceTime = now
         return Double(changed) / Double(thumb.count) > changedFraction
     }
 

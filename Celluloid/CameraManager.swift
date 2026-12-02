@@ -1035,7 +1035,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             // Render preview image to CGImage for SwiftUI, fitted into the output size without stretching
             let previewScale = min(outputWidth / previewImage.extent.width, outputHeight / previewImage.extent.height)
             let scaledPreview = previewImage.transformed(by: CGAffineTransform(scaleX: previewScale, y: previewScale))
-            if let cgImage = self.context.createCGImage(scaledPreview, from: scaledPreview.extent) {
+            if self.previewWindowIsOpen, let cgImage = self.context.createCGImage(scaledPreview, from: scaledPreview.extent) {
                 self.currentFrame = cgImage
             }
 
