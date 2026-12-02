@@ -12,8 +12,8 @@ import os.log
 private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "SpyRecorder")
 
 /// Spy mode: records the preview (full frame, filters, no crop) whenever it changes.
-/// Each clip is written twice at the same time: full quality to ~/Movies/A CAM Spy,
-/// and a separately encoded low-resolution copy straight into iCloud Drive/A CAM Spy.
+/// Only a low-resolution, low-frame-rate clip is written, straight into iCloud Drive/A CAM Spy:
+/// it only has to show that something changed, and it has to stay cheap over 12–20 hour runs.
 @MainActor
 final class SpyRecorder: ObservableObject {
     static let shared = SpyRecorder()
@@ -29,18 +29,17 @@ final class SpyRecorder: ObservableObject {
     private let stopAfterStill = 5.0         // keep recording this long after the last change
 
     private let lowResLongSide: CGFloat = 640
-    private let lowResBitRate = 800_000
+    private let lowResBitRate = 300_000
+    private let lowResFrameInterval = 0.2        // write at most ~5 frames per second
 
     private let context = CIContext()
     private var reference: [UInt8]?
     private var referenceTime: CFTimeInterval = 0
     private var lastMotionTime: CFTimeInterval = 0
-    private var full: ClipWriter?
+    private var lastWriteTime: CFTimeInterval = 0
     private var low: ClipWriter?
     private var clipSize: CGSize = .zero
 
-    private static let localFolder = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Movies/A CAM Spy", isDirectory: true)
     private static let iCloudFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/A CAM Spy", isDirectory: true)
 
@@ -68,8 +67,10 @@ final class SpyRecorder: ObservableObject {
         }
 
         guard isRecording else { return }
-        full?.append(image, at: time, context: context)
-        low?.append(image, at: time, context: context)
+        if now - lastWriteTime >= lowResFrameInterval {
+            lastWriteTime = now
+            low?.append(image, at: time, context: context)
+        }
 
         if now - lastMotionTime > stopAfterStill {
             stop()
@@ -78,9 +79,7 @@ final class SpyRecorder: ObservableObject {
 
     /// Close the current clip (spy mode off or camera gone)
     func stop() {
-        full?.finish()
         low?.finish()
-        full = nil
         low = nil
         if isRecording {
             isRecording = false
@@ -144,25 +143,9 @@ final class SpyRecorder: ObservableObject {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let name = "spy-\(formatter.string(from: Date()))"
 
-        let fullWidth = Int(size.width) & ~1
-        let fullHeight = Int(size.height) & ~1
         let lowScale = min(1, lowResLongSide / max(size.width, size.height))
         let lowWidth = Int(size.width * lowScale) & ~1
         let lowHeight = Int(size.height * lowScale) & ~1
-
-        do {
-            try FileManager.default.createDirectory(at: Self.localFolder, withIntermediateDirectories: true)
-            full = try ClipWriter(
-                url: Self.localFolder.appendingPathComponent("\(name).mov"),
-                width: fullWidth, height: fullHeight,
-                codec: .hevc,
-                bitRate: fullWidth * fullHeight * 12,   // ~25 Mbps at 1080p
-                start: time
-            )
-        } catch {
-            logger.error("Spy local clip failed: \(error.localizedDescription)")
-            full = nil
-        }
 
         do {
             try FileManager.default.createDirectory(at: Self.iCloudFolder, withIntermediateDirectories: true)
@@ -178,10 +161,10 @@ final class SpyRecorder: ObservableObject {
             low = nil
         }
 
-        guard full != nil || low != nil else { return }
+        guard low != nil else { return }
         clipSize = size
         isRecording = true
-        logger.info("Spy clip started: \(name) \(fullWidth)x\(fullHeight) + \(lowWidth)x\(lowHeight)")
+        logger.info("Spy clip started: \(name) \(lowWidth)x\(lowHeight)")
     }
 }
 
