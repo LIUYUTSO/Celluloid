@@ -39,8 +39,9 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Hide to menu bar")
+                // Hides instead of quitting; quit from the menu bar icon's right-click menu
                 Button(action: {
-                    NSApplication.shared.terminate(nil)
+                    panelController.hide()
                 }) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.secondary)

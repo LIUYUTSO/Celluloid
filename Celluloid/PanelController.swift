@@ -30,6 +30,7 @@ final class PanelController: NSObject, ObservableObject {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         self.statusItem = statusItem
 
         cameraManager.$isStreaming
@@ -47,11 +48,26 @@ final class PanelController: NSObject, ObservableObject {
     // MARK: - Showing and hiding
 
     @objc private func statusItemClicked() {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            showQuitMenu()
+            return
+        }
         if let panel, panel.isVisible, NSApp.isActive {
             hide()
         } else {
             show()
         }
+    }
+
+    /// Right-click menu; the only way to quit the app
+    private func showQuitMenu() {
+        guard let statusItem else { return }
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Quit A CAM", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
     }
 
     private func show() {
