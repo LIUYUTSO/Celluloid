@@ -53,7 +53,7 @@ final class PanelController: NSObject, ObservableObject {
             showQuitMenu()
             return
         }
-        if let panel, panel.isVisible, NSApp.isActive {
+        if let panel, panel.isVisible {   // 看得到就收，不管 App 是不是在前景
             hide()
         } else {
             show()
