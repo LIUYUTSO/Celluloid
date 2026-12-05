@@ -96,6 +96,9 @@ class CameraManager: NSObject, ObservableObject {
             // Black out the virtual camera before the session can stop, so it doesn't freeze on the last frame
             if oldValue && !isStreaming {
                 sendBlackFrame()
+                disconnectSink()
+            } else if !oldValue && isStreaming {
+                connectToSinkStream()
             }
             updateCameraState()
         }
@@ -494,9 +497,6 @@ class CameraManager: NSObject, ObservableObject {
             self.captureSession.commitConfiguration()
             self.captureSession.startRunning()
 
-            // Connect to the virtual camera's sink stream
-            self.connectToSinkStream()
-
             Task { @MainActor in
                 self.isRunning = true
             }
@@ -511,16 +511,8 @@ class CameraManager: NSObject, ObservableObject {
             self.droidCamClient?.stop()
             self.droidCamClient = nil
 
-            // Reset sink stream connection state so we reconnect on next start
-            self.sinkConnectionQueue.sync {
-                self.isConnectedToSinkStream = false
-                self.sinkQueue = nil
-                self.sinkStreamID = 0
-                self.sinkDeviceID = 0
-                self.readyToEnqueue = false
-                self.sinkConnectionRetries = 0
-                self.framesDroppedSinceLastSend = 0
-            }
+            // Stop the sink stream so the extension stops pulling frames; frames reconnect while streaming
+            self.disconnectSink()
 
             Task { @MainActor [weak self] in
                 self?.isRunning = false
@@ -592,7 +584,6 @@ class CameraManager: NSObject, ObservableObject {
             guard let self = self else { return }
             self.droidCamClient = client
             client.start()
-            self.connectToSinkStream()
             Task { @MainActor in
                 self.isRunning = true
             }
@@ -726,11 +717,37 @@ class CameraManager: NSObject, ObservableObject {
 
     private var sinkConnectionRetries = 0
     private let maxSinkRetries = 5
+    // Whether the sink should be connected; stops pending retries after disconnectSink(). Only touched on sinkConnectionQueue
+    private var sinkWanted = false
 
     private func connectToSinkStream() {
         sinkConnectionQueue.async { [weak self] in
+            self?.sinkWanted = true
             self?.performSinkStreamConnection()
         }
+    }
+
+    /// Stops the sink stream and clears the connection. Not on sinkConnectionQueue.
+    func disconnectSink() {
+        sinkConnectionQueue.sync {
+            sinkWanted = false
+            stopSinkStream()
+        }
+    }
+
+    /// Call on sinkConnectionQueue
+    private func stopSinkStream() {
+        if isConnectedToSinkStream {
+            let status = CMIODeviceStopStream(sinkDeviceID, sinkStreamID)
+            logger.info("CMIODeviceStopStream status: \(status)")
+        }
+        isConnectedToSinkStream = false
+        sinkQueue = nil
+        sinkStreamID = 0
+        sinkDeviceID = 0
+        readyToEnqueue = false
+        sinkConnectionRetries = 0
+        framesDroppedSinceLastSend = 0
     }
 
     private func retrySinkConnection() {
@@ -738,6 +755,7 @@ class CameraManager: NSObject, ObservableObject {
         if sinkConnectionRetries <= maxSinkRetries {
             print("Retrying sink connection (attempt \(sinkConnectionRetries)/\(maxSinkRetries))...")
             sinkConnectionQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard self?.sinkWanted == true else { return }
                 self?.performSinkStreamConnection()
             }
         } else {
@@ -972,10 +990,7 @@ class CameraManager: NSObject, ObservableObject {
             // If we've dropped too many frames, force reconnection
             if framesDroppedSinceLastSend > maxDroppedFramesBeforeReconnect {
                 logger.warning("Dropped \(self.framesDroppedSinceLastSend) frames, forcing reconnection")
-                isConnectedToSinkStream = false
-                sinkQueue = nil
-                readyToEnqueue = false
-                framesDroppedSinceLastSend = 0
+                stopSinkStream()
                 connectToSinkStream()
             }
             return

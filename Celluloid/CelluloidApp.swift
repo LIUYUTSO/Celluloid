@@ -35,5 +35,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if cameraManager?.isStreaming == true {
             cameraManager?.sendBlackFrame()
         }
+        cameraManager?.disconnectSink()
     }
 }
