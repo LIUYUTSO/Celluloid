@@ -53,7 +53,8 @@ final class PanelController: NSObject, ObservableObject {
             showQuitMenu()
             return
         }
-        if let panel, panel.isVisible {   // 看得到就收，不管 App 是不是在前景
+        // 釘住時面板永遠在最上層，看得到就收；沒釘住時可能被別的視窗蓋住，App 不在前景就先叫到前面
+        if let panel, panel.isVisible, isPinned || NSApp.isActive {
             hide()
         } else {
             show()
