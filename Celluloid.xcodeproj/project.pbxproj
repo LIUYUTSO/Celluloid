@@ -540,6 +540,7 @@
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "A CAM";
 				INFOPLIST_KEY_NSCameraUsageDescription = "A CAM needs camera access to apply real-time adjustments to your video feed.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "A CAM uses Bluetooth to tell your GoPro to join Wi-Fi and stream to this Mac.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A CAM connects to DroidCam on your phone over the local network to use it as a video source.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -582,6 +583,7 @@
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "A CAM";
 				INFOPLIST_KEY_NSCameraUsageDescription = "A CAM needs camera access to apply real-time adjustments to your video feed.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "A CAM uses Bluetooth to tell your GoPro to join Wi-Fi and stream to this Mac.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A CAM connects to DroidCam on your phone over the local network to use it as a video source.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (

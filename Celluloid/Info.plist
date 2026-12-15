@@ -6,8 +6,6 @@
 	<string>public.app-category.photography</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>A CAM uses Bluetooth to tell your GoPro to join Wi-Fi and stream to this Mac.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Celluloid needs camera access to capture and process video for the virtual camera output.</string>
 </dict>
