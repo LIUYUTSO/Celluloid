@@ -11,17 +11,37 @@ import ServiceManagement
 struct ContentView: View {
     @EnvironmentObject var cameraManager: CameraManager
     @ObservedObject var extensionManager = ExtensionManager.shared
+    @ObservedObject private var panelController = PanelController.shared
+    @ObservedObject private var outputWindow = OutputWindowController.shared
+    @ObservedObject private var spyRecorder = SpyRecorder.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(spacing: 0) {
             // Header (fixed at top)
             HStack {
-                Text("Celluloid")
+                Text("A CAM")
                     .font(.headline)
                 Spacer()
                 Button(action: {
-                    NSApplication.shared.terminate(nil)
+                    panelController.togglePin()
+                }) {
+                    Image(systemName: panelController.isPinned ? "pin.fill" : "pin")
+                        .foregroundColor(panelController.isPinned ? .accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(panelController.isPinned ? "Unpin" : "Keep on top")
+                Button(action: {
+                    panelController.hide()
+                }) {
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Hide to menu bar")
+                // Hides instead of quitting; quit from the menu bar icon's right-click menu
+                Button(action: {
+                    panelController.hide()
                 }) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.secondary)
@@ -30,6 +50,9 @@ struct ContentView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .allowsWindowActivationEvents(true)
 
             Divider()
 
@@ -42,40 +65,155 @@ struct ContentView: View {
                 // Scrollable content
                 ScrollView {
                     VStack(spacing: 0) {
-                        // Camera Preview with Crop Overlay (mirrored like a mirror)
+                        // Camera Preview with Crop Overlay. A camera facing you is mirrored like a mirror;
+                        // a network camera (GoPro, phone) usually faces away, so it shows as-is, matching Pop Out
                         ZStack {
-                            CameraPreviewView(image: cameraManager.currentFrame)
-                                .scaleEffect(x: -1, y: 1)
-                            
-                            CropOverlayView(cameraManager: cameraManager)
-                                .scaleEffect(x: -1, y: 1)
+                            if cameraManager.hasUsableVideoSource {
+                                let mirror: CGFloat = (cameraManager.selectedSource == .droidCam
+                                    || cameraManager.selectedSource == .goProWiFi) ? 1 : -1
+                                CameraPreviewView(image: cameraManager.currentFrame)
+                                    .scaleEffect(x: mirror, y: 1)
+
+                                CropOverlayView(cameraManager: cameraManager)
+                                    .scaleEffect(x: mirror, y: 1)
+                            } else {
+                                Color.black
+                                VStack(spacing: 8) {
+                                    Image(systemName: "video.slash")
+                                        .font(.system(size: 28))
+                                    Text(cameraManager.selectedSource == nil ? "No camera found" : "Selected camera is unavailable")
+                                        .font(.caption)
+                                    Button("Refresh Cameras") {
+                                        cameraManager.loadAvailableCameras()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .foregroundStyle(.white)
+                            }
                         }
-                        .frame(width: 320, height: 180)
+                        // Outside the mirrored layers so the dot stays top-left
+                        .overlay(alignment: .topLeading) {
+                            if cameraManager.hasUsableVideoSource && cameraManager.isStreaming {
+                                BreathingDot()
+                                    .padding(8)
+                            }
+                        }
+                        .overlay {
+                            if (cameraManager.selectedSource == .droidCam || cameraManager.selectedSource == .goProWiFi)
+                                && !cameraManager.networkSourceConnected {
+                                Text("Connecting…")
+                                    .font(.caption)
+                                    .foregroundColor(.white)
+                                    .offset(y: 24)
+                            }
+                        }
+                        // Match the (rotated) source so the crop box lines up with the picture
+                        .aspectRatio(cameraManager.sourceAspect, contentMode: .fit)
                         .cornerRadius(8)
+                        .frame(width: 320, height: 180)
                         .padding()
 
-                        // Zoom slider (below video, above camera selector)
-                        AdjustmentSlider(
-                            title: "Zoom",
-                            value: $cameraManager.zoomLevel,
-                            range: 1.0...4.0,
-                            icon: "magnifyingglass"
-                        )
-                        .padding(.horizontal)
+                        // Virtual camera output toggle and output pop-out (centered below video)
+                        HStack {
+                            Button(action: {
+                                cameraManager.isStreaming.toggle()
+                            }) {
+                                Label(
+                                    cameraManager.isStreaming ? "Stop Streaming" : "Start Streaming",
+                                    systemImage: cameraManager.isStreaming ? "stop.fill" : "play.fill"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
+
+                            Button(action: {
+                                outputWindow.toggle(cameraManager: cameraManager)
+                            }) {
+                                Label(
+                                    outputWindow.isOpen ? "Close Pop Out" : "Pop Out",
+                                    systemImage: outputWindow.isOpen ? "pip.exit" : "pip.enter"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
+
+                            Button(action: {
+                                cameraManager.spyMode.toggle()
+                            }) {
+                                Label("Spy", systemImage: spyRecorder.isRecording ? "record.circle.fill" : (cameraManager.spyMode ? "eye.fill" : "eye"))
+                                    .foregroundColor(spyRecorder.isRecording ? .red : (cameraManager.spyMode ? .accentColor : .primary))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!cameraManager.hasUsableVideoSource)
+                            .help(cameraManager.spyMode ? (spyRecorder.isRecording ? "Recording: preview changed" : "Spy mode on: records when the preview changes") : "Spy mode: record when the preview changes")
+                        }
                         .padding(.bottom, 8)
 
-                        // Camera selector
-                        if cameraManager.availableCameras.count > 1 {
+                        // Crop presets (below video, above camera selector)
+                        CropPresetsRow(cameraManager: cameraManager)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
+                        // Source selector (Mac cameras + DroidCam + GoPro Wi-Fi) and rotation
+                        HStack {
                             Picker("Camera", selection: Binding(
-                                get: { cameraManager.selectedCamera },
-                                set: { if let device = $0 { cameraManager.switchCamera(to: device) } }
+                                get: { cameraManager.selectedSource },
+                                set: { if let source = $0 { cameraManager.switchSource(to: source) } }
                             )) {
                                 ForEach(cameraManager.availableCameras, id: \.uniqueID) { camera in
-                                    Text(camera.localizedName).tag(camera as AVCaptureDevice?)
+                                    Text(camera.localizedName)
+                                        .tag(CameraManager.VideoSource.camera(uniqueID: camera.uniqueID) as CameraManager.VideoSource?)
                                 }
+                                Text("DroidCam (Wi-Fi)")
+                                    .tag(CameraManager.VideoSource.droidCam as CameraManager.VideoSource?)
+                                Text("GoPro (Wi-Fi)")
+                                    .tag(CameraManager.VideoSource.goProWiFi as CameraManager.VideoSource?)
                             }
                             .pickerStyle(.menu)
+
+                            Button(action: {
+                                cameraManager.rotateClockwise()
+                            }) {
+                                Image(systemName: "rotate.right")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Rotate 90° (\(cameraManager.rotation)°)")
+
+                            Button(action: {
+                                cameraManager.loadAvailableCameras()
+                            }) {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Refresh connected cameras")
+                        }
+                        .padding(.horizontal)
+
+                        if cameraManager.selectedSource == .droidCam {
+                            HStack {
+                                TextField("IP:Port", text: $cameraManager.droidCamAddress)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit { cameraManager.reconnectDroidCam() }
+                                Circle()
+                                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
+                            }
                             .padding(.horizontal)
+                            .padding(.top, 4)
+                        }
+
+                        if cameraManager.selectedSource == .goProWiFi {
+                            GoProWiFiFields(cameraManager: cameraManager)
+                                .padding(.horizontal)
+                                .padding(.top, 4)
+                        }
+
+                        if cameraManager.isGoProSource {
+                            GoProLensPicker(cameraManager: cameraManager)
+                                .padding(.horizontal)
+                                .padding(.top, 4)
                         }
 
                         Divider()
@@ -85,26 +223,14 @@ struct ContentView: View {
                         AdjustmentsSection(cameraManager: cameraManager)
                             .padding(.horizontal)
 
-                        Divider()
-                            .padding(.vertical, 8)
+                        // Virtual Camera Section, only when it needs attention (missing, approval, errors)
+                        if extensionManager.needsAttention {
+                            Divider()
+                                .padding(.vertical, 8)
 
-                        // Filters Section
-                        FiltersSection(cameraManager: cameraManager)
-                            .padding(.horizontal)
-
-                        Divider()
-                            .padding(.vertical, 8)
-
-                        // LUT Section
-                        LUTSection(cameraManager: cameraManager)
-                            .padding(.horizontal)
-
-                        // Virtual Camera Section (always show for visibility)
-                        Divider()
-                            .padding(.vertical, 8)
-
-                        VirtualCameraSection(extensionManager: extensionManager)
-                            .padding(.horizontal)
+                            VirtualCameraSection(extensionManager: extensionManager)
+                                .padding(.horizontal)
+                        }
 
                         Spacer()
                             .frame(height: 16)
@@ -165,28 +291,49 @@ struct ContentView: View {
                     Text("Camera Access Required")
                         .font(.headline)
 
-                    Text("Please grant camera access in System Settings to use Celluloid.")
+                    Text("Please grant camera access in System Settings to use A CAM.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Button("Open System Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-                            NSWorkspace.shared.open(url)
+                    HStack {
+                        Button("Open System Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                                NSWorkspace.shared.open(url)
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Check Again") {
+                            Task { await cameraManager.refreshPermissionAndSources() }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding(32)
             }
         }
         .frame(width: 360, height: 700)
-        .onAppear {
-            cameraManager.previewWindowOpened()
-        }
-        .onDisappear {
-            cameraManager.previewWindowClosed()
-        }
+    }
+}
+
+/// Red recording dot that slowly pulses while streaming (static when Reduce Motion is on)
+struct BreathingDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(Color.red)
+            .frame(width: 10, height: 10)
+            .opacity(dimmed ? 0.3 : 1.0)
+            .accessibilityLabel("Streaming")
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                    dimmed = true
+                }
+            }
     }
 }
 
@@ -210,92 +357,119 @@ struct CameraPreviewView: View {
 
 struct CropOverlayView: View {
     @ObservedObject var cameraManager: CameraManager
-    @State private var isDragging = false
-    @State private var dragStartOffsetX: Double = 0.0
-    @State private var dragStartOffsetY: Double = 0.0
-    
-    // Drag sensitivity - controls responsiveness of drag gesture
-    private let dragSensitivity: CGFloat = 1.0
-    
+
+    private enum DragMode {
+        case move
+        case resize(CropRegion.Edges)
+    }
+    @State private var dragMode: DragMode?
+    @State private var dragStartRegion = CropRegion.full
+
+    // How close (in points) a drag has to start to an edge to grab it
+    private let edgeTolerance: CGFloat = 10
+    private let handleSize: CGFloat = 8
+
     var body: some View {
         GeometryReader { geometry in
+            let region = cameraManager.cropRegion
+            let rect = CGRect(
+                x: region.x * geometry.size.width,
+                y: region.y * geometry.size.height,
+                width: region.width * geometry.size.width,
+                height: region.height * geometry.size.height
+            )
+
             ZStack {
-                // Semi-transparent overlay showing zoom is active
-                if cameraManager.zoomLevel > 1.0 {
-                    // Dimmed area outside crop
-                    Rectangle()
-                        .fill(Color.black.opacity(0.3))
-                    
-                    // Calculate crop rectangle position
-                    let cropWidth = geometry.size.width / cameraManager.zoomLevel
-                    let cropHeight = geometry.size.height / cameraManager.zoomLevel
-                    let maxOffsetX = (geometry.size.width - cropWidth) / 2
-                    let maxOffsetY = (geometry.size.height - cropHeight) / 2
-                    let centerX = geometry.size.width / 2 + cameraManager.cropOffsetX * maxOffsetX
-                    let centerY = geometry.size.height / 2 + cameraManager.cropOffsetY * maxOffsetY
+                // Boundary frame
+                Rectangle()
+                    .strokeBorder(Color.white, lineWidth: 2)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
 
-                    // Clear rectangle showing the crop area
+                // Corner handles
+                ForEach(Array([
+                    CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                    CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY)
+                ].enumerated()), id: \.offset) { _, corner in
                     Rectangle()
-                        .fill(.clear)
-                        .frame(width: cropWidth, height: cropHeight)
-                        .position(x: centerX, y: centerY)
-                        .blendMode(.destinationOut)
-                    
-                    // Crop frame border
-                    Rectangle()
-                        .strokeBorder(Color.white, lineWidth: 2)
-                        .frame(width: cropWidth, height: cropHeight)
-                        .position(x: centerX, y: centerY)
-
-                    // Center crosshair for better visual feedback
-                    Path { path in
-                        path.move(to: CGPoint(x: centerX - 10, y: centerY))
-                        path.addLine(to: CGPoint(x: centerX + 10, y: centerY))
-                        path.move(to: CGPoint(x: centerX, y: centerY - 10))
-                        path.addLine(to: CGPoint(x: centerX, y: centerY + 10))
-                    }
-                    .stroke(Color.white, lineWidth: 1)
+                        .fill(Color.white)
+                        .frame(width: handleSize, height: handleSize)
+                        .position(
+                            x: min(max(corner.x, handleSize / 2), geometry.size.width - handleSize / 2),
+                            y: min(max(corner.y, handleSize / 2), geometry.size.height - handleSize / 2)
+                        )
                 }
             }
-            .compositingGroup()
+            .contentShape(Rectangle())
             .gesture(
-                DragGesture()
+                DragGesture(minimumDistance: 1)
                     .onChanged { value in
-                        if cameraManager.zoomLevel > 1.0 {
-                            if !isDragging {
-                                // Store the starting position when drag begins
-                                isDragging = true
-                                dragStartOffsetX = cameraManager.cropOffsetX
-                                dragStartOffsetY = cameraManager.cropOffsetY
-                            }
-
-                            // Offset range is -1 to 1, allowing crop to reach edges
-                            let maxNormalizedOffset = 1.0
-                            
-                            // Convert drag translation to normalized offset change
-                            let cropWidth = geometry.size.width / cameraManager.zoomLevel
-                            let cropHeight = geometry.size.height / cameraManager.zoomLevel
-                            let maxOffsetX = (geometry.size.width - cropWidth) / 2
-                            let maxOffsetY = (geometry.size.height - cropHeight) / 2
-                            
-                            if maxOffsetX > 0 {
-                                // Calculate offset change from drag start position
-                                let deltaX = (value.translation.width / maxOffsetX) * dragSensitivity
-                                let newOffsetX = dragStartOffsetX + deltaX
-                                cameraManager.cropOffsetX = max(-maxNormalizedOffset, min(maxNormalizedOffset, newOffsetX))
-                            }
-                            if maxOffsetY > 0 {
-                                // Calculate offset change from drag start position
-                                let deltaY = (value.translation.height / maxOffsetY) * dragSensitivity
-                                let newOffsetY = dragStartOffsetY + deltaY
-                                cameraManager.cropOffsetY = max(-maxNormalizedOffset, min(maxNormalizedOffset, newOffsetY))
-                            }
+                        if dragMode == nil {
+                            dragStartRegion = cameraManager.cropRegion
+                            dragMode = mode(at: value.startLocation, in: rect)
+                        }
+                        let dx = value.translation.width / geometry.size.width
+                        let dy = value.translation.height / geometry.size.height
+                        switch dragMode {
+                        case .move:
+                            cameraManager.cropRegion = dragStartRegion.moved(dx: dx, dy: dy)
+                        case .resize(let edges):
+                            cameraManager.cropRegion = dragStartRegion.resized(edges, dx: dx, dy: dy)
+                        case nil:
+                            break
                         }
                     }
                     .onEnded { _ in
-                        isDragging = false
+                        dragMode = nil
                     }
             )
+        }
+    }
+
+    /// Near an edge or corner resizes, inside moves, outside does nothing
+    private func mode(at point: CGPoint, in rect: CGRect) -> DragMode? {
+        guard rect.insetBy(dx: -edgeTolerance, dy: -edgeTolerance).contains(point) else { return nil }
+        var edges: CropRegion.Edges = []
+        if abs(point.x - rect.minX) <= edgeTolerance { edges.insert(.left) }
+        if abs(point.x - rect.maxX) <= edgeTolerance { edges.insert(.right) }
+        if abs(point.y - rect.minY) <= edgeTolerance { edges.insert(.top) }
+        if abs(point.y - rect.maxY) <= edgeTolerance { edges.insert(.bottom) }
+        // A tiny box can be within tolerance of both opposite edges; prefer the nearer one
+        if edges.contains([.left, .right]) {
+            edges.remove(abs(point.x - rect.minX) < abs(point.x - rect.maxX) ? .right : .left)
+        }
+        if edges.contains([.top, .bottom]) {
+            edges.remove(abs(point.y - rect.minY) < abs(point.y - rect.maxY) ? .bottom : .top)
+        }
+        return edges.isEmpty ? .move : .resize(edges)
+    }
+}
+
+/// Snap the boundary to a common aspect ratio
+struct CropPresetsRow: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    private let presets: [(label: String, aspect: Double)] = [
+        ("1:1", 1.0),
+        ("16:9", 16.0 / 9.0),
+        ("9:16", 9.0 / 16.0)
+    ]
+
+    var body: some View {
+        HStack {
+            Image(systemName: "crop")
+                .frame(width: 20)
+                .foregroundColor(.secondary)
+            Text("Crop")
+                .font(.caption)
+            Spacer()
+            ForEach(presets, id: \.label) { preset in
+                Button(preset.label) {
+                    cameraManager.cropRegion = cameraManager.cropRegion.withAspect(preset.aspect, frameAspect: cameraManager.sourceAspect)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
     }
 }
@@ -309,27 +483,7 @@ struct AdjustmentsSection: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
 
-            AdjustmentSlider(
-                title: "Brightness",
-                value: $cameraManager.brightness,
-                range: -1.0...1.0,
-                icon: "sun.max"
-            )
-
-            AdjustmentSlider(
-                title: "Contrast",
-                value: $cameraManager.contrast,
-                range: 0.25...4.0,
-                icon: "circle.lefthalf.filled"
-            )
-
-            AdjustmentSlider(
-                title: "Saturation",
-                value: $cameraManager.saturation,
-                range: 0.0...2.0,
-                icon: "drop.fill"
-            )
-
+            // Low-light controls first
             AdjustmentSlider(
                 title: "Exposure",
                 value: $cameraManager.exposure,
@@ -338,24 +492,38 @@ struct AdjustmentsSection: View {
             )
 
             AdjustmentSlider(
+                title: "Shadows",
+                value: $cameraManager.shadows,
+                range: 0.0...1.0,
+                icon: "moon.fill"
+            )
+
+            AdjustmentSlider(
+                title: "Noise Reduction",
+                value: $cameraManager.noiseReduction,
+                range: 0.0...1.0,
+                icon: "aqi.low"
+            )
+
+            AdjustmentSlider(
+                title: "Contrast",
+                value: $cameraManager.contrast,
+                range: CameraManager.contrastRange,
+                icon: "circle.lefthalf.filled"
+            )
+
+            AdjustmentSlider(
+                title: "Saturation",
+                value: $cameraManager.saturation,
+                range: CameraManager.saturationRange,
+                icon: "drop.fill"
+            )
+
+            AdjustmentSlider(
                 title: "Temperature",
                 value: $cameraManager.temperature,
-                range: 2000...10000,
+                range: CameraManager.temperatureRange,
                 icon: "thermometer"
-            )
-
-            AdjustmentSlider(
-                title: "Sharpness",
-                value: $cameraManager.sharpness,
-                range: 0.0...2.0,
-                icon: "triangle"
-            )
-
-            AdjustmentSlider(
-                title: "Vignette",
-                value: $cameraManager.vignette,
-                range: 0.0...1.0,
-                icon: "circle.dashed"
             )
         }
     }
@@ -382,33 +550,6 @@ struct AdjustmentSlider: View {
                     .monospacedDigit()
             }
             Slider(value: $value, in: range)
-        }
-    }
-}
-
-struct FiltersSection: View {
-    @ObservedObject var cameraManager: CameraManager
-
-    let columns = [
-        GridItem(.adaptive(minimum: 70))
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Filters")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(CameraManager.FilterType.allCases) { filter in
-                    FilterButton(
-                        filter: filter,
-                        isSelected: cameraManager.selectedFilter == filter
-                    ) {
-                        cameraManager.selectedFilter = filter
-                    }
-                }
-            }
         }
     }
 }
@@ -479,7 +620,9 @@ struct VirtualCameraSection: View {
     }
 
     private var statusColor: Color {
-        if extensionManager.isInstalled {
+        if extensionManager.errorMessage != nil {
+            return .red
+        } else if extensionManager.isInstalled {
             return .green
         } else if extensionManager.needsCameraExtensionEnabled {
             return .orange
@@ -512,64 +655,6 @@ struct VirtualCameraSection: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
-    }
-}
-
-struct LUTSection: View {
-    @ObservedObject var cameraManager: CameraManager
-
-    // List of common photography/film acronyms that should remain uppercase in LUT preset names.
-    // Add to this list any acronyms that are expected to appear in LUT file names and should not be capitalized as regular words.
-    private let acronyms = ["CCD", "HD", "II", "BW"]
-
-    private func formatLUTName(_ name: String) -> String {
-        let words = name.replacingOccurrences(of: "_", with: " ").components(separatedBy: " ")
-        return words.map { word in
-            let upper = word.uppercased()
-            if acronyms.contains(upper) {
-                return upper
-            }
-            return word.capitalized
-        }.joined(separator: " ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Film LUTs")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-
-            Picker("LUT", selection: Binding(
-                get: { cameraManager.selectedLUT ?? "None" },
-                set: { cameraManager.selectedLUT = $0 == "None" ? nil : $0 }
-            )) {
-                Text("None").tag("None")
-                ForEach(cameraManager.availableLUTs) { lut in
-                    Text(formatLUTName(lut.name))
-                        .tag(lut.name)
-                }
-            }
-            .pickerStyle(.menu)
-        }
-    }
-}
-
-struct FilterButton: View {
-    let filter: CameraManager.FilterType
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(filter.rawValue)
-                .font(.caption)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.2))
-                .foregroundColor(isSelected ? .white : .primary)
-                .cornerRadius(6)
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -647,4 +732,99 @@ struct CreditsView: View {
 #Preview {
     ContentView()
         .environmentObject(CameraManager())
+}
+
+/// GoPro digital lens, the same three choices over Wi-Fi and USB
+private struct GoProLensPicker: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Lens", selection: Binding(
+                get: { cameraManager.goProLens },
+                set: { cameraManager.setGoProLens($0) }
+            )) {
+                ForEach(GoProLens.allCases) { lens in
+                    Text(lens.title).tag(lens)
+                }
+            }
+            .pickerStyle(.segmented)
+            // USB has no status line of its own, so show lens feedback here
+            if cameraManager.selectedSource != .goProWiFi && !cameraManager.goProStatus.isEmpty {
+                Text(cameraManager.goProStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
+/// Wi-Fi network the GoPro joins, picked from networks both it and this Mac know (no free typing);
+/// the password goes straight to the Keychain and the field clears
+private struct GoProWiFiFields: View {
+    @ObservedObject var cameraManager: CameraManager
+    @State private var password = ""
+    private static let findNetworksTag = "\u{0}find-networks"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Picker("Wi-Fi", selection: Binding(
+                    get: { cameraManager.goProSSID },
+                    set: { choice in
+                        // Searching is an action in the menu, not a network
+                        if choice == Self.findNetworksTag {
+                            cameraManager.scanGoProNetworks()
+                        } else {
+                            cameraManager.chooseGoProNetwork(choice)
+                        }
+                    }
+                )) {
+                    if cameraManager.goProSSID.isEmpty {
+                        Text("Choose…").tag("")
+                    }
+                    // Keep the saved choice visible until a scan says otherwise
+                    if !cameraManager.goProSSID.isEmpty && !cameraManager.goProNetworks.contains(cameraManager.goProSSID) {
+                        Text(cameraManager.goProSSID).tag(cameraManager.goProSSID)
+                    }
+                    ForEach(cameraManager.goProNetworks, id: \.self) { ssid in
+                        Text(ssid).tag(ssid)
+                    }
+                    Divider()
+                    Text("Find Networks Again").tag(Self.findNetworksTag)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
+                .disabled(cameraManager.isScanningGoPro)
+            }
+            // Only there when a password is actually needed
+            if cameraManager.goProNeedsPassword {
+                SecureField("Password for \(cameraManager.goProSSID)", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        cameraManager.setGoProPassword(password)
+                        password = ""
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            // One status line: the dot says whether video is arriving, the text says what is happening.
+            // Frames arriving are the truth; the helper's last step can lag behind them.
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(cameraManager.networkSourceConnected ? "Streaming"
+                     : (cameraManager.goProStatus.isEmpty ? "Not connected" : cameraManager.goProStatus))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: cameraManager.goProNeedsPassword)
+        .onAppear {
+            // Nothing chosen yet: ask the camera right away
+            if cameraManager.goProSSID.isEmpty { cameraManager.scanGoProNetworks() }
+        }
+    }
 }

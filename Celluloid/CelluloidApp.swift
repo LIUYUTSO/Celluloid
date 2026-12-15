@@ -6,30 +6,51 @@
 //
 
 import SwiftUI
-import Combine
 
 @main
 struct CelluloidApp: App {
-    @StateObject private var cameraManager = CameraManager()
-    @StateObject private var extensionManager = ExtensionManager.shared
-    @StateObject private var menuBarState = MenuBarState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra {
-            ContentView()
-                .environmentObject(cameraManager)
-                .onReceive(cameraManager.$isRunning) { isRunning in
-                    menuBarState.isRunning = isRunning
-                }
-        } label: {
-            Image(systemName: menuBarState.isRunning ? "camera.fill" : "camera")
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(menuBarState.isRunning ? .green : .primary)
+        // The menu bar icon and control panel are managed by PanelController
+        Settings {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
     }
 }
 
-class MenuBarState: ObservableObject {
-    @Published var isRunning = false
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var cameraManager: CameraManager?
+
+    @MainActor
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let cameraManager = CameraManager()
+        self.cameraManager = cameraManager
+        PanelController.shared.setUp(cameraManager: cameraManager)
+    }
+
+    // Closing windows never quits; quit from the menu bar icon's right-click menu
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// Command-Q hides to the menu bar instead of quitting. Other quits (menu, logout) go through.
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let event = NSApp.currentEvent, event.type == .keyDown,
+           event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "q" {
+            PanelController.shared.hide()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        // Don't leave the virtual camera frozen on the last frame after quitting
+        if cameraManager?.isStreaming == true {
+            cameraManager?.sendBlackFrame()
+        }
+        cameraManager?.disconnectSink()
+    }
 }
