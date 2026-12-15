@@ -615,7 +615,16 @@ class CameraManager: NSObject, ObservableObject {
         } else if isGoProSource {
             goProStatus = "Switching to \(lens.title)"
             GoProUSB.setLens(lens) { error in
-                Task { @MainActor [weak self] in self?.goProStatus = error ?? "" }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.goProStatus = error ?? ""
+                    // The webcam restart drops the capture session's stream; give the camera
+                    // a moment to send again, then capture afresh
+                    if error == nil {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        self.restartSessionIfRunning()
+                    }
+                }
             }
         }
     }
