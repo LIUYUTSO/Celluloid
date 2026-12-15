@@ -2,6 +2,7 @@
 
 Run by GoProWiFiClient with the Open GoPro SDK's Python:
     python gopro_livestream.py <ssid> <rtmp url>
+    python gopro_livestream.py --scan     (prints "network: <ssid>" for each network the camera sees)
 The Wi-Fi password arrives as the first line of stdin, so it never shows in the process list.
 The stream stops on SIGTERM or when stdin closes (A CAM quit or crashed).
 Each progress line starts with "status: " so A CAM can show it.
@@ -20,6 +21,19 @@ from open_gopro.models import proto, streaming
 
 def status(text: str) -> None:
     print(f"status: {text}", flush=True)
+
+
+async def scan() -> int:
+    status("Connecting over Bluetooth")
+    async with WirelessGoPro(interfaces={WirelessGoPro.Interface.BLE}) as gopro:
+        status("Scanning Wi-Fi")
+        result = await gopro.access_point.scan_wifi_networks()
+        if not is_successful(result):
+            status(f"Scan failed: {result.failure()}")
+            return 1
+        for entry in result.unwrap().entries:
+            print(f"network: {entry.ssid}", flush=True)
+    return 0
 
 
 async def main(ssid: str, url: str) -> int:
@@ -69,4 +83,6 @@ async def main(ssid: str, url: str) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--scan":
+        sys.exit(asyncio.run(scan()))
     sys.exit(asyncio.run(main(sys.argv[1], sys.argv[2])))

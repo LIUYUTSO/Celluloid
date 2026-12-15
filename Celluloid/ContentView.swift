@@ -754,5 +754,9 @@ private struct GoProWiFiFields: View {
                     .lineLimit(2)
             }
         }
+        .onAppear {
+            // Nothing chosen yet: ask the camera right away
+            if cameraManager.goProSSID.isEmpty { cameraManager.scanGoProNetworks() }
+        }
     }
 }

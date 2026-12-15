@@ -89,6 +89,9 @@ class CameraManager: NSObject, ObservableObject {
         didSet { UserDefaults.standard.set(goProSSID, forKey: SettingsKey.goProSSID) }
     }
     @MainActor @Published private(set) var goProStatus = ""
+    // Networks both the GoPro and this Mac know; the only ones the camera may be sent to
+    @MainActor @Published private(set) var goProNetworks: [String] = []
+    @MainActor @Published private(set) var isScanningGoPro = false
     @MainActor @Published private(set) var networkSourceConnected = false
     private var networkClient: NetworkFrameClient?  // Only touched on sessionQueue
 
@@ -581,6 +584,44 @@ class CameraManager: NSObject, ObservableObject {
         reconnectGoPro()
     }
 
+    /// Ask the camera which networks it sees. Bluetooth is busy while streaming, so stop first.
+    @MainActor
+    func scanGoProNetworks() {
+        guard selectedSource == .goProWiFi, !isScanningGoPro else { return }
+        isScanningGoPro = true
+        if isRunning { stopSession() }
+        GoProWiFiClient.scanNetworks(onStatus: { status in
+            Task { @MainActor [weak self] in self?.goProStatus = status }
+        }, completion: { networks in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isScanningGoPro = false
+                self.goProNetworks = networks
+                if networks.isEmpty {
+                    self.goProStatus = "No network that both the GoPro and this Mac know"
+                } else if !networks.contains(self.goProSSID) {
+                    self.goProSSID = ""
+                    self.goProStatus = "Choose a Wi-Fi network"
+                } else {
+                    self.goProStatus = ""
+                    self.updateCameraState()
+                }
+            }
+        })
+    }
+
+    @MainActor
+    func chooseGoProNetwork(_ ssid: String) {
+        guard ssid != goProSSID else { return }
+        goProSSID = ssid
+        if WiFiPasswordStore.load(ssid: ssid) == nil {
+            if isRunning { stopSession() }
+            goProStatus = "Enter the password for \(ssid)"
+        } else {
+            reconnectGoPro()
+        }
+    }
+
     @MainActor
     func reconnectGoPro() {
         guard selectedSource == .goProWiFi else { return }
@@ -603,9 +644,10 @@ class CameraManager: NSObject, ObservableObject {
 
     @MainActor
     private func startGoProSession() {
+        guard !isScanningGoPro else { return }
         guard let password = WiFiPasswordStore.load(ssid: goProSSID),
               let client = GoProWiFiClient(ssid: goProSSID, password: password) else {
-            goProStatus = "Enter the Wi-Fi network and password"
+            goProStatus = goProSSID.isEmpty ? "Choose a Wi-Fi network" : "Enter the password for \(goProSSID)"
             return
         }
         goProStatus = ""

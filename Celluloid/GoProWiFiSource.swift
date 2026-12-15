@@ -302,6 +302,48 @@ final class GoProWiFiClient: NetworkFrameClient {
         }
     }
 
+    // MARK: - Network list
+
+    /// Networks the camera can see that this Mac has also joined before, in the Mac's preference order.
+    /// Without Location permission macOS hides which network the Mac is on right now, so this is the
+    /// closest list; the subnet lock on the RTMP server still rejects a camera on any other LAN.
+    static func scanNetworks(onStatus: @escaping (String) -> Void, completion: @escaping ([String]) -> Void) {
+        DispatchQueue.global().async {
+            guard let tools = Tools.locate(),
+                  let script = Bundle.main.url(forResource: "gopro_livestream", withExtension: "py") else {
+                onStatus("Missing tools: brew install mediamtx ffmpeg; uv tool install open-gopro")
+                completion([])
+                return
+            }
+            var seen = Set<String>()
+            for line in run(tools.python, [script.path, "--scan"]) {
+                if line.hasPrefix("network: ") {
+                    seen.insert(String(line.dropFirst("network: ".count)))
+                } else if line.hasPrefix("status: ") {
+                    onStatus(String(line.dropFirst("status: ".count)))
+                }
+            }
+            let known = run(URL(fileURLWithPath: "/usr/sbin/networksetup"), ["-listpreferredwirelessnetworks", "en0"])
+                .dropFirst()
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            completion(known.filter { seen.contains($0) })
+        }
+    }
+
+    /// Run a tool to completion and return its output lines
+    private static func run(_ executable: URL, _ arguments: [String]) -> [String] {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return [] }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+    }
+
     // MARK: - Helpers
 
     private func setConnected(_ connected: Bool) {
