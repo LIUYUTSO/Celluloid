@@ -17,6 +17,21 @@ from returns.pipeline import is_successful
 
 from open_gopro import WirelessGoPro
 from open_gopro.models import proto, streaming
+from open_gopro.features import CohnFeature
+
+
+# Camera-on-Home-Network is HERO12+; a HERO11 never answers its status query, so the SDK
+# would sit in "waiting for COHN" on every connect. We stream over RTMP and never need it.
+async def _skip_cohn_open(self, *args, **kwargs) -> None:
+    self._supported = False
+
+
+async def _skip_cohn_wait(self) -> None:
+    return None
+
+
+CohnFeature.open = _skip_cohn_open
+CohnFeature.wait_until_ready = _skip_cohn_wait
 
 
 def status(text: str) -> None:
