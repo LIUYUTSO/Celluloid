@@ -37,24 +37,38 @@ enum GoProUSB {
         return nil
     }
 
-    /// The HERO11 shows up as a plain USB (UVC) camera, so set its webcam lens setting (43) directly
+    /// The lens can't change while the webcam runs (HTTP 500), so: stop the webcam, set the
+    /// webcam lens setting (43), then start it again at 1080p with that lens.
+    /// The Mac's capture session picks the USB video back up.
     static func setLens(_ lens: GoProLens, completion: @escaping (String?) -> Void) {
-        guard let camera = cameraAddress(),
-              let url = URL(string: "http://\(camera):8080/gopro/camera/setting?setting=43&option=\(lens.rawValue)") else {
+        guard let camera = cameraAddress() else {
             completion("GoPro USB network not found")
             return
         }
+        let base = "http://\(camera):8080/gopro"
+        get("\(base)/webcam/stop") { _ in
+            get("\(base)/camera/setting?setting=43&option=\(lens.rawValue)") { setCode in
+                get("\(base)/webcam/start?res=12&fov=\(lens.rawValue)") { startCode in
+                    logger.info("USB lens \(lens.title, privacy: .public): set HTTP \(setCode), start HTTP \(startCode)")
+                    if setCode == 0 || startCode == 0 {
+                        completion("Can't reach the GoPro: allow A CAM under Privacy & Security → Local Network")
+                    } else if setCode == 200 && startCode == 200 {
+                        completion(nil)
+                    } else {
+                        completion("The GoPro did not accept the lens change")
+                    }
+                }
+            }
+        }
+    }
+
+    /// HTTP status, or 0 when the request never got an answer
+    private static func get(_ url: String, completion: @escaping (Int) -> Void) {
+        guard let url = URL(string: url) else { return completion(0) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
-        URLSession.shared.dataTask(with: request) { _, response, error in
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            logger.info("USB lens \(lens.title, privacy: .public): HTTP \(code)")
-            switch code {
-            case 200: completion(nil)
-            // Seen while the camera was also livestreaming over Wi-Fi
-            case 500: completion("The GoPro is busy (a Wi-Fi stream may be running)")
-            default: completion("The GoPro did not accept the lens change")
-            }
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            completion((response as? HTTPURLResponse)?.statusCode ?? 0)
         }.resume()
     }
 }
