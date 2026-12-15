@@ -97,7 +97,8 @@ struct ContentView: View {
                             }
                         }
                         .overlay {
-                            if cameraManager.selectedSource == .droidCam && !cameraManager.droidCamConnected {
+                            if (cameraManager.selectedSource == .droidCam || cameraManager.selectedSource == .goProWiFi)
+                                && !cameraManager.networkSourceConnected {
                                 Text("Connecting…")
                                     .font(.caption)
                                     .foregroundColor(.white)
@@ -151,7 +152,7 @@ struct ContentView: View {
                             .padding(.horizontal)
                             .padding(.bottom, 8)
 
-                        // Source selector (Mac cameras + DroidCam) and rotation
+                        // Source selector (Mac cameras + DroidCam + GoPro Wi-Fi) and rotation
                         HStack {
                             Picker("Camera", selection: Binding(
                                 get: { cameraManager.selectedSource },
@@ -163,6 +164,8 @@ struct ContentView: View {
                                 }
                                 Text("DroidCam (Wi-Fi)")
                                     .tag(CameraManager.VideoSource.droidCam as CameraManager.VideoSource?)
+                                Text("GoPro (Wi-Fi)")
+                                    .tag(CameraManager.VideoSource.goProWiFi as CameraManager.VideoSource?)
                             }
                             .pickerStyle(.menu)
 
@@ -190,12 +193,18 @@ struct ContentView: View {
                                     .textFieldStyle(.roundedBorder)
                                     .onSubmit { cameraManager.reconnectDroidCam() }
                                 Circle()
-                                    .fill(cameraManager.droidCamConnected ? Color.green : Color.orange)
+                                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
                                     .frame(width: 8, height: 8)
-                                    .help(cameraManager.droidCamConnected ? "Connected" : "Connecting")
+                                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
                             }
                             .padding(.horizontal)
                             .padding(.top, 4)
+                        }
+
+                        if cameraManager.selectedSource == .goProWiFi {
+                            GoProWiFiFields(cameraManager: cameraManager)
+                                .padding(.horizontal)
+                                .padding(.top, 4)
                         }
 
                         Divider()
@@ -714,4 +723,36 @@ struct CreditsView: View {
 #Preview {
     ContentView()
         .environmentObject(CameraManager())
+}
+
+/// Wi-Fi network the GoPro joins; the password goes straight to the Keychain and the field clears
+private struct GoProWiFiFields: View {
+    @ObservedObject var cameraManager: CameraManager
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                TextField("Wi-Fi name", text: $cameraManager.goProSSID)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { cameraManager.reconnectGoPro() }
+                SecureField("Password", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        cameraManager.setGoProPassword(password)
+                        password = ""
+                    }
+                Circle()
+                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
+            }
+            if !cameraManager.goProStatus.isEmpty {
+                Text(cameraManager.goProStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
 }

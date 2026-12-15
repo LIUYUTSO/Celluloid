@@ -9,9 +9,17 @@ import os.log
 
 private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "NetworkVideoSource")
 
+/// A Wi-Fi video source that delivers decoded frames and reconnects on its own
+protocol NetworkFrameClient: AnyObject {
+    var onFrame: ((CIImage) -> Void)? { get set }
+    var onConnectionChange: ((Bool) -> Void)? { get set }
+    func start()
+    func stop()
+}
+
 /// Pulls MJPEG frames from a DroidCam phone over Wi-Fi, reconnecting whenever the stream drops or stalls.
 /// URLSession splits multipart/x-mixed-replace itself: each JPEG arrives as its own response, then its bytes.
-final class DroidCamClient: NSObject, URLSessionDataDelegate {
+final class DroidCamClient: NSObject, URLSessionDataDelegate, NetworkFrameClient {
     static let defaultPort = 4747
     private static let reconnectDelay: TimeInterval = 2
     private static let stallTimeout: TimeInterval = 3

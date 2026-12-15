@@ -36,22 +36,26 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor @Published var availableCameras: [AVCaptureDevice] = []
     @MainActor @Published private(set) var selectedSource: VideoSource?
 
-    /// A Mac camera, or a DroidCam phone streaming MJPEG over Wi-Fi
+    /// A Mac camera, a DroidCam phone streaming MJPEG, or a GoPro livestreaming over Wi-Fi
     enum VideoSource: Hashable {
         case camera(uniqueID: String)
         case droidCam
+        case goProWiFi
 
         /// Stable key for persisting the selection and per-source rotation
         var settingsID: String {
             switch self {
             case .camera(let uniqueID): return "camera:\(uniqueID)"
             case .droidCam: return "droidcam"
+            case .goProWiFi: return "gopro-wifi"
             }
         }
 
         init?(settingsID: String) {
             if settingsID == "droidcam" {
                 self = .droidCam
+            } else if settingsID == "gopro-wifi" {
+                self = .goProWiFi
             } else if settingsID.hasPrefix("camera:") {
                 self = .camera(uniqueID: String(settingsID.dropFirst("camera:".count)))
             } else {
@@ -69,7 +73,7 @@ class CameraManager: NSObject, ObservableObject {
         switch selectedSource {
         case .camera:
             return selectedCamera != nil
-        case .droidCam:
+        case .droidCam, .goProWiFi:
             return true
         case nil:
             return false
@@ -80,8 +84,13 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor @Published var droidCamAddress = "10.0.0.109:4747" {
         didSet { UserDefaults.standard.set(droidCamAddress, forKey: SettingsKey.droidCamAddress) }
     }
-    @MainActor @Published private(set) var droidCamConnected = false
-    private var droidCamClient: DroidCamClient?  // Only touched on sessionQueue
+    // GoPro over Wi-Fi: the network the camera joins (password lives in the Keychain)
+    @MainActor @Published var goProSSID = "" {
+        didSet { UserDefaults.standard.set(goProSSID, forKey: SettingsKey.goProSSID) }
+    }
+    @MainActor @Published private(set) var goProStatus = ""
+    @MainActor @Published private(set) var networkSourceConnected = false
+    private var networkClient: NetworkFrameClient?  // Only touched on sessionQueue
 
     // Clockwise rotation of the current source (0, 90, 180, 270), remembered per source
     @MainActor @Published private(set) var rotation = 0
@@ -160,6 +169,7 @@ class CameraManager: NSObject, ObservableObject {
         static let noiseReduction = "celluloid.noiseReduction"
         static let selectedSource = "celluloid.selectedSource"
         static let droidCamAddress = "celluloid.droidCamAddress"
+        static let goProSSID = "celluloid.goProSSID"
         static let sourceRotations = "celluloid.sourceRotations"
         static let cropRegion = "celluloid.cropRegion"
     }
@@ -284,6 +294,9 @@ class CameraManager: NSObject, ObservableObject {
         if let address = defaults.string(forKey: SettingsKey.droidCamAddress) {
             droidCamAddress = address
         }
+        if let ssid = defaults.string(forKey: SettingsKey.goProSSID) {
+            goProSSID = ssid
+        }
         if let rotations = defaults.dictionary(forKey: SettingsKey.sourceRotations) as? [String: Int] {
             sourceRotations = rotations
         }
@@ -407,7 +420,7 @@ class CameraManager: NSObject, ObservableObject {
         switch selectedSource {
         case .camera(let uniqueID):
             currentSourceIsAvailable = availableCameras.contains { $0.uniqueID == uniqueID }
-        case .droidCam:
+        case .droidCam, .goProWiFi:
             currentSourceIsAvailable = true
         case nil:
             currentSourceIsAvailable = false
@@ -418,7 +431,7 @@ class CameraManager: NSObject, ObservableObject {
         switch saved {
         case .camera(let uniqueID):
             savedSourceIsAvailable = availableCameras.contains { $0.uniqueID == uniqueID }
-        case .droidCam:
+        case .droidCam, .goProWiFi:
             savedSourceIsAvailable = true
         case nil:
             savedSourceIsAvailable = false
@@ -458,6 +471,10 @@ class CameraManager: NSObject, ObservableObject {
         guard permissionGranted else { return }
         if selectedSource == .droidCam {
             startDroidCamSession()
+            return
+        }
+        if selectedSource == .goProWiFi {
+            startGoProSession()
             return
         }
         guard let camera = selectedCamera else { return }
@@ -508,15 +525,15 @@ class CameraManager: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             self.captureSession.stopRunning()
-            self.droidCamClient?.stop()
-            self.droidCamClient = nil
+            self.networkClient?.stop()
+            self.networkClient = nil
 
             // Stop the sink stream so the extension stops pulling frames; frames reconnect while streaming
             self.disconnectSink()
 
             Task { @MainActor [weak self] in
                 self?.isRunning = false
-                self?.droidCamConnected = false
+                self?.networkSourceConnected = false
                 logger.info("Camera session stopped, sink stream connection reset")
             }
         }
@@ -556,19 +573,52 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// Save the Wi-Fi password the GoPro joins, then (re)connect
+    @MainActor
+    func setGoProPassword(_ password: String) {
+        guard !goProSSID.isEmpty, !password.isEmpty else { return }
+        WiFiPasswordStore.save(password, ssid: goProSSID)
+        reconnectGoPro()
+    }
+
+    @MainActor
+    func reconnectGoPro() {
+        guard selectedSource == .goProWiFi else { return }
+        restartSessionIfRunning()
+    }
+
     @MainActor
     private func startDroidCamSession() {
         guard let client = DroidCamClient(address: droidCamAddress) else {
             logger.error("Invalid DroidCam address: \(self.droidCamAddress)")
             return
         }
+        startNetworkSession(client)
+    }
+
+    @MainActor
+    private func startGoProSession() {
+        guard let password = WiFiPasswordStore.load(ssid: goProSSID),
+              let client = GoProWiFiClient(ssid: goProSSID, password: password) else {
+            goProStatus = "Enter the Wi-Fi network and password"
+            return
+        }
+        goProStatus = ""
+        client.onStatus = { [weak self] status in
+            Task { @MainActor [weak self] in self?.goProStatus = status }
+        }
+        startNetworkSession(client)
+    }
+
+    @MainActor
+    private func startNetworkSession(_ client: NetworkFrameClient) {
         client.onFrame = { [weak self] image in
             self?.processFrame(image)
         }
         client.onConnectionChange = { [weak self] connected in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.droidCamConnected = connected
+                self.networkSourceConnected = connected
                 // While reconnecting the preview shows "Connecting…" and the virtual camera goes black
                 if !connected {
                     self.currentFrame = nil
@@ -582,7 +632,7 @@ class CameraManager: NSObject, ObservableObject {
 
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
-            self.droidCamClient = client
+            self.networkClient = client
             client.start()
             Task { @MainActor in
                 self.isRunning = true

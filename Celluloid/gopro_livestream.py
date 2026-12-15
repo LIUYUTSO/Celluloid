@@ -1,0 +1,72 @@
+"""Start a HERO11 livestream to A CAM's local RTMP server over BLE, and stop it when A CAM lets go.
+
+Run by GoProWiFiClient with the Open GoPro SDK's Python:
+    python gopro_livestream.py <ssid> <rtmp url>
+The Wi-Fi password arrives as the first line of stdin, so it never shows in the process list.
+The stream stops on SIGTERM or when stdin closes (A CAM quit or crashed).
+Each progress line starts with "status: " so A CAM can show it.
+"""
+
+import asyncio
+import signal
+import sys
+import threading
+
+from returns.pipeline import is_successful
+
+from open_gopro import WirelessGoPro
+from open_gopro.models import proto, streaming
+
+
+def status(text: str) -> None:
+    print(f"status: {text}", flush=True)
+
+
+async def main(ssid: str, url: str) -> int:
+    password = sys.stdin.readline().rstrip("\n")
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    def wait_for_stdin_close() -> None:
+        sys.stdin.read()
+        loop.call_soon_threadsafe(stop.set)
+
+    threading.Thread(target=wait_for_stdin_close, daemon=True).start()
+
+    status("Connecting over Bluetooth")
+    async with WirelessGoPro(interfaces={WirelessGoPro.Interface.BLE}) as gopro:
+        status(f"Joining {ssid}")
+        result = await gopro.access_point.connect(ssid, password)
+        if not is_successful(result):
+            status(f"Wi-Fi failed: {result.failure()}")
+            return 1
+
+        status("Starting stream")
+        result = await gopro.streaming.start_stream(
+            streaming.StreamType.LIVE,
+            streaming.LivestreamOptions(
+                url=url,
+                minimum_bitrate=1000,
+                starting_bitrate=2500,
+                maximum_bitrate=4000,
+                resolution=proto.EnumWindowSize.WINDOW_SIZE_720,
+                encode=False,  # Don't also record to the SD card: saves battery and heat
+            ),
+        )
+        if not is_successful(result):
+            status(f"Stream failed: {result.failure()}")
+            return 1
+
+        status("Streaming")
+        await stop.wait()
+
+        status("Stopping stream")
+        await gopro.streaming.stop_active_stream()
+        await gopro.ble_command.release_network()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main(sys.argv[1], sys.argv[2])))
