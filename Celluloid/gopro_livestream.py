@@ -52,12 +52,9 @@ async def scan() -> int:
     return 0
 
 
-async def main(ssid: str, url: str, lens: int | None) -> int:
+async def main(ssid: str, url: str, lens: int | None, stop: asyncio.Event) -> int:
     password = sys.stdin.readline().rstrip("\n")
     loop = asyncio.get_running_loop()
-    stop = asyncio.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
 
     lens_changed = asyncio.Event()
     wanted = {"lens": lens}
@@ -121,7 +118,24 @@ async def main(ssid: str, url: str, lens: int | None) -> int:
     return 0
 
 
+async def main_with_deadline(ssid: str, url: str, lens: int | None) -> int:
+    # A CAM may already be gone when we stop, so nobody would SIGKILL a hung Bluetooth
+    # goodbye: give the clean stop 10 seconds after the stop request, then exit anyway.
+    stop = asyncio.Event()  # set by a signal, or by main itself when stdin closes
+    task = asyncio.ensure_future(main(ssid, url, lens, stop))
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    done, _ = await asyncio.wait({task, asyncio.ensure_future(stop.wait())}, return_when=asyncio.FIRST_COMPLETED)
+    if task in done:
+        return task.result()
+    try:
+        return await asyncio.wait_for(task, 10)
+    except asyncio.TimeoutError:
+        return 1
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--scan":
         sys.exit(asyncio.run(scan()))
-    sys.exit(asyncio.run(main(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else None)))
+    sys.exit(asyncio.run(main_with_deadline(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else None)))
