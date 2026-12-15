@@ -751,22 +751,27 @@ private struct GoProWiFiFields: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
                 Button(action: { cameraManager.scanGoProNetworks() }) {
                     Image(systemName: "wifi")
                 }
                 .buttonStyle(.bordered)
                 .disabled(cameraManager.isScanningGoPro)
                 .help("Find networks the GoPro and this Mac both know")
-                SecureField("Password", text: $password)
+                Circle()
+                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
+            }
+            // Only there when a password is actually needed
+            if cameraManager.goProNeedsPassword {
+                SecureField("Password for \(cameraManager.goProSSID)", text: $password)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         cameraManager.setGoProPassword(password)
                         password = ""
                     }
-                Circle()
-                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
             // Frames arriving are the truth; the helper's last step can lag behind them
             if cameraManager.networkSourceConnected {
@@ -780,6 +785,7 @@ private struct GoProWiFiFields: View {
                     .lineLimit(2)
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: cameraManager.goProNeedsPassword)
         .onAppear {
             // Nothing chosen yet: ask the camera right away
             if cameraManager.goProSSID.isEmpty { cameraManager.scanGoProNetworks() }

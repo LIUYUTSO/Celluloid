@@ -92,6 +92,8 @@ class CameraManager: NSObject, ObservableObject {
     // Networks both the GoPro and this Mac know; the only ones the camera may be sent to
     @MainActor @Published private(set) var goProNetworks: [String] = []
     @MainActor @Published private(set) var isScanningGoPro = false
+    /// No saved password for the chosen network, or the camera could not join with it
+    @MainActor @Published private(set) var goProNeedsPassword = false
     @MainActor @Published private(set) var networkSourceConnected = false
     private var networkClient: NetworkFrameClient?  // Only touched on sessionQueue
 
@@ -581,6 +583,7 @@ class CameraManager: NSObject, ObservableObject {
     func setGoProPassword(_ password: String) {
         guard !goProSSID.isEmpty, !password.isEmpty else { return }
         WiFiPasswordStore.save(password, ssid: goProSSID)
+        goProNeedsPassword = false
         reconnectGoPro()
     }
 
@@ -617,6 +620,7 @@ class CameraManager: NSObject, ObservableObject {
         if WiFiPasswordStore.load(ssid: ssid) == nil {
             if isRunning { stopSession() }
             goProStatus = "Enter the password for \(ssid)"
+            goProNeedsPassword = true
         } else {
             reconnectGoPro()
         }
@@ -648,11 +652,17 @@ class CameraManager: NSObject, ObservableObject {
         guard let password = WiFiPasswordStore.load(ssid: goProSSID),
               let client = GoProWiFiClient(ssid: goProSSID, password: password) else {
             goProStatus = goProSSID.isEmpty ? "Choose a Wi-Fi network" : "Enter the password for \(goProSSID)"
+            goProNeedsPassword = !goProSSID.isEmpty
             return
         }
         goProStatus = ""
+        goProNeedsPassword = false
         client.onStatus = { [weak self] status in
-            Task { @MainActor [weak self] in self?.goProStatus = status }
+            Task { @MainActor [weak self] in
+                self?.goProStatus = status
+                // A wrong password is the usual reason; let it be typed again
+                if status.hasPrefix("Wi-Fi failed") { self?.goProNeedsPassword = true }
+            }
         }
         startNetworkSession(client)
     }
