@@ -768,7 +768,12 @@ private struct GoProWiFiFields: View {
                     .frame(width: 8, height: 8)
                     .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
             }
-            if !cameraManager.goProStatus.isEmpty {
+            // Frames arriving are the truth; the helper's last step can lag behind them
+            if cameraManager.networkSourceConnected {
+                Text("Streaming")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if !cameraManager.goProStatus.isEmpty {
                 Text(cameraManager.goProStatus)
                     .font(.caption)
                     .foregroundColor(.secondary)
