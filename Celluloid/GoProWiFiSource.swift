@@ -33,6 +33,7 @@ final class GoProWiFiClient: NetworkFrameClient {
 
     private let ssid: String
     private let password: String
+    private let lens: GoProLens
     private let queue = DispatchQueue(label: "com.celluloid.gopro")
     private let workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("acam-gopro", isDirectory: true)
     private var server: Process?
@@ -42,11 +43,12 @@ final class GoProWiFiClient: NetworkFrameClient {
     private var isStarted = false
     private var isConnected = false
 
-    init?(ssid: String, password: String) {
+    init?(ssid: String, password: String, lens: GoProLens) {
         let ssid = ssid.trimmingCharacters(in: .whitespaces)
         guard !ssid.isEmpty, !password.isEmpty else { return nil }
         self.ssid = ssid
         self.password = password
+        self.lens = lens
     }
 
     func start() {
@@ -172,7 +174,7 @@ final class GoProWiFiClient: NetworkFrameClient {
         }
         let process = Process()
         process.executableURL = tools.python
-        process.arguments = [script.path, ssid, url]
+        process.arguments = [script.path, ssid, url, String(lens.rawValue)]
         process.environment = Self.sdkEnvironment
         process.currentDirectoryURL = workDirectory
         let input = Pipe()

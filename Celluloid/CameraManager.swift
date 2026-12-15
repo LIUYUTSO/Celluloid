@@ -94,6 +94,8 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor @Published private(set) var isScanningGoPro = false
     /// No saved password for the chosen network, or the camera could not join with it
     @MainActor @Published private(set) var goProNeedsPassword = false
+    /// GoPro digital lens, for the Wi-Fi livestream and for a GoPro webcam on USB
+    @MainActor @Published private(set) var goProLens: GoProLens = .wide
     @MainActor @Published private(set) var networkSourceConnected = false
     private var networkClient: NetworkFrameClient?  // Only touched on sessionQueue
 
@@ -175,6 +177,7 @@ class CameraManager: NSObject, ObservableObject {
         static let selectedSource = "celluloid.selectedSource"
         static let droidCamAddress = "celluloid.droidCamAddress"
         static let goProSSID = "celluloid.goProSSID"
+        static let goProLens = "celluloid.goProLens"
         static let sourceRotations = "celluloid.sourceRotations"
         static let cropRegion = "celluloid.cropRegion"
     }
@@ -301,6 +304,9 @@ class CameraManager: NSObject, ObservableObject {
         }
         if let ssid = defaults.string(forKey: SettingsKey.goProSSID) {
             goProSSID = ssid
+        }
+        if let lens = GoProLens(rawValue: defaults.integer(forKey: SettingsKey.goProLens)) {
+            goProLens = lens
         }
         if let rotations = defaults.dictionary(forKey: SettingsKey.sourceRotations) as? [String: Int] {
             sourceRotations = rotations
@@ -587,6 +593,29 @@ class CameraManager: NSObject, ObservableObject {
         reconnectGoPro()
     }
 
+    /// A GoPro, over Wi-Fi or as a USB webcam
+    @MainActor var isGoProSource: Bool {
+        if selectedSource == .goProWiFi { return true }
+        guard let name = selectedCamera?.localizedName else { return false }
+        return name.localizedCaseInsensitiveContains("GoPro") || name.localizedCaseInsensitiveContains("HERO")
+    }
+
+    /// Over Wi-Fi the livestream restarts with the new lens; on USB the webcam does
+    @MainActor
+    func setGoProLens(_ lens: GoProLens) {
+        guard lens != goProLens else { return }
+        goProLens = lens
+        UserDefaults.standard.set(lens.rawValue, forKey: SettingsKey.goProLens)
+        if selectedSource == .goProWiFi {
+            reconnectGoPro()
+        } else if isGoProSource {
+            goProStatus = "Switching to \(lens.title)"
+            GoProUSB.setLens(lens) { error in
+                Task { @MainActor [weak self] in self?.goProStatus = error ?? "" }
+            }
+        }
+    }
+
     /// Ask the camera which networks it sees. Bluetooth is busy while streaming, so stop first.
     @MainActor
     func scanGoProNetworks() {
@@ -650,7 +679,7 @@ class CameraManager: NSObject, ObservableObject {
     private func startGoProSession() {
         guard !isScanningGoPro else { return }
         guard let password = WiFiPasswordStore.load(ssid: goProSSID),
-              let client = GoProWiFiClient(ssid: goProSSID, password: password) else {
+              let client = GoProWiFiClient(ssid: goProSSID, password: password, lens: goProLens) else {
             goProStatus = goProSSID.isEmpty ? "Choose a Wi-Fi network" : "Enter the password for \(goProSSID)"
             goProNeedsPassword = !goProSSID.isEmpty
             return

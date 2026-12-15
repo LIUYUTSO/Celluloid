@@ -1,7 +1,7 @@
 """Start a HERO11 livestream to A CAM's local RTMP server over BLE, and stop it when A CAM lets go.
 
 Run by GoProWiFiClient with the Open GoPro SDK's Python:
-    python gopro_livestream.py <ssid> <rtmp url>
+    python gopro_livestream.py <ssid> <rtmp url> [lens]   (lens: 0 Wide, 4 Linear, 3 SuperView)
     python gopro_livestream.py --scan     (prints "network: <ssid>" for each network the camera sees)
 The Wi-Fi password arrives as the first line of stdin, so it never shows in the process list.
 The stream stops on SIGTERM or when stdin closes (A CAM quit or crashed).
@@ -51,7 +51,7 @@ async def scan() -> int:
     return 0
 
 
-async def main(ssid: str, url: str) -> int:
+async def main(ssid: str, url: str, lens: int | None) -> int:
     password = sys.stdin.readline().rstrip("\n")
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -82,6 +82,7 @@ async def main(ssid: str, url: str) -> int:
                 maximum_bitrate=4000,
                 resolution=proto.EnumWindowSize.WINDOW_SIZE_720,
                 encode=False,  # Don't also record to the SD card: saves battery and heat
+                fov=lens,
             ),
         )
         if not is_successful(result):
@@ -100,4 +101,4 @@ async def main(ssid: str, url: str) -> int:
 if __name__ == "__main__":
     if sys.argv[1] == "--scan":
         sys.exit(asyncio.run(scan()))
-    sys.exit(asyncio.run(main(sys.argv[1], sys.argv[2])))
+    sys.exit(asyncio.run(main(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else None)))

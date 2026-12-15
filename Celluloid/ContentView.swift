@@ -210,6 +210,12 @@ struct ContentView: View {
                                 .padding(.top, 4)
                         }
 
+                        if cameraManager.isGoProSource {
+                            GoProLensPicker(cameraManager: cameraManager)
+                                .padding(.horizontal)
+                                .padding(.top, 4)
+                        }
+
                         Divider()
                             .padding(.vertical, 8)
 
@@ -726,6 +732,31 @@ struct CreditsView: View {
 #Preview {
     ContentView()
         .environmentObject(CameraManager())
+}
+
+/// GoPro digital lens, the same three choices over Wi-Fi and USB
+private struct GoProLensPicker: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Lens", selection: Binding(
+                get: { cameraManager.goProLens },
+                set: { cameraManager.setGoProLens($0) }
+            )) {
+                ForEach(GoProLens.allCases) { lens in
+                    Text(lens.title).tag(lens)
+                }
+            }
+            .pickerStyle(.segmented)
+            // USB has no status line of its own, so show lens feedback here
+            if cameraManager.selectedSource != .goProWiFi && !cameraManager.goProStatus.isEmpty {
+                Text(cameraManager.goProStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
 }
 
 /// Wi-Fi network the GoPro joins, picked from networks both it and this Mac know (no free typing);
