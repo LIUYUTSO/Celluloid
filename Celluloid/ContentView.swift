@@ -65,14 +65,17 @@ struct ContentView: View {
                 // Scrollable content
                 ScrollView {
                     VStack(spacing: 0) {
-                        // Camera Preview with Crop Overlay (mirrored like a mirror)
+                        // Camera Preview with Crop Overlay. A camera facing you is mirrored like a mirror;
+                        // a network camera (GoPro, phone) usually faces away, so it shows as-is, matching Pop Out
                         ZStack {
                             if cameraManager.hasUsableVideoSource {
+                                let mirror: CGFloat = (cameraManager.selectedSource == .droidCam
+                                    || cameraManager.selectedSource == .goProWiFi) ? 1 : -1
                                 CameraPreviewView(image: cameraManager.currentFrame)
-                                    .scaleEffect(x: -1, y: 1)
+                                    .scaleEffect(x: mirror, y: 1)
 
                                 CropOverlayView(cameraManager: cameraManager)
-                                    .scaleEffect(x: -1, y: 1)
+                                    .scaleEffect(x: mirror, y: 1)
                             } else {
                                 Color.black
                                 VStack(spacing: 8) {
