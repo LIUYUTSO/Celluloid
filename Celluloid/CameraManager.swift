@@ -584,7 +584,12 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor
     func reconnectGoPro() {
         guard selectedSource == .goProWiFi else { return }
-        restartSessionIfRunning()
+        if isRunning {
+            restartSessionIfRunning()
+        } else {
+            // The first start stops early without a saved password, so start now that there is one
+            updateCameraState()
+        }
     }
 
     @MainActor
