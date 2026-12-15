@@ -725,7 +725,8 @@ struct CreditsView: View {
         .environmentObject(CameraManager())
 }
 
-/// Wi-Fi network the GoPro joins; the password goes straight to the Keychain and the field clears
+/// Wi-Fi network the GoPro joins, picked from networks both it and this Mac know (no free typing);
+/// the password goes straight to the Keychain and the field clears
 private struct GoProWiFiFields: View {
     @ObservedObject var cameraManager: CameraManager
     @State private var password = ""
@@ -733,9 +734,29 @@ private struct GoProWiFiFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                TextField("Wi-Fi name", text: $cameraManager.goProSSID)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { cameraManager.reconnectGoPro() }
+                Picker("Wi-Fi", selection: Binding(
+                    get: { cameraManager.goProSSID },
+                    set: { cameraManager.chooseGoProNetwork($0) }
+                )) {
+                    if cameraManager.goProSSID.isEmpty {
+                        Text("Choose…").tag("")
+                    }
+                    // Keep the saved choice visible until a scan says otherwise
+                    if !cameraManager.goProSSID.isEmpty && !cameraManager.goProNetworks.contains(cameraManager.goProSSID) {
+                        Text(cameraManager.goProSSID).tag(cameraManager.goProSSID)
+                    }
+                    ForEach(cameraManager.goProNetworks, id: \.self) { ssid in
+                        Text(ssid).tag(ssid)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                Button(action: { cameraManager.scanGoProNetworks() }) {
+                    Image(systemName: "wifi")
+                }
+                .buttonStyle(.bordered)
+                .disabled(cameraManager.isScanningGoPro)
+                .help("Find networks the GoPro and this Mac both know")
                 SecureField("Password", text: $password)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {

@@ -173,6 +173,8 @@ final class GoProWiFiClient: NetworkFrameClient {
         let process = Process()
         process.executableURL = tools.python
         process.arguments = [script.path, ssid, url]
+        process.environment = Self.sdkEnvironment
+        process.currentDirectoryURL = workDirectory
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
@@ -316,7 +318,7 @@ final class GoProWiFiClient: NetworkFrameClient {
                 return
             }
             var seen = Set<String>()
-            for line in run(tools.python, [script.path, "--scan"]) {
+            for line in run(tools.python, [script.path, "--scan"], environment: sdkEnvironment) {
                 if line.hasPrefix("network: ") {
                     seen.insert(String(line.dropFirst("network: ".count)))
                 } else if line.hasPrefix("status: ") {
@@ -331,10 +333,12 @@ final class GoProWiFiClient: NetworkFrameClient {
     }
 
     /// Run a tool to completion and return its output lines
-    private static func run(_ executable: URL, _ arguments: [String]) -> [String] {
+    private static func run(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil) -> [String] {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        process.environment = environment
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -355,6 +359,14 @@ final class GoProWiFiClient: NetworkFrameClient {
     private func report(_ status: String) {
         logger.info("GoPro: \(status, privacy: .public)")
         onStatus?(status)
+    }
+
+    /// The SDK refuses to start without LANG (apps opened from Finder have none),
+    /// and keeps its cohn_db.json in the working directory
+    private static var sdkEnvironment: [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["LANG"] = "en_US.UTF-8"
+        return environment
     }
 
     private static func randomToken() -> String {
