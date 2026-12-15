@@ -730,13 +730,21 @@ struct CreditsView: View {
 private struct GoProWiFiFields: View {
     @ObservedObject var cameraManager: CameraManager
     @State private var password = ""
+    private static let findNetworksTag = "\u{0}find-networks"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Picker("Wi-Fi", selection: Binding(
                     get: { cameraManager.goProSSID },
-                    set: { cameraManager.chooseGoProNetwork($0) }
+                    set: { choice in
+                        // Searching is an action in the menu, not a network
+                        if choice == Self.findNetworksTag {
+                            cameraManager.scanGoProNetworks()
+                        } else {
+                            cameraManager.chooseGoProNetwork(choice)
+                        }
+                    }
                 )) {
                     if cameraManager.goProSSID.isEmpty {
                         Text("Choose…").tag("")
@@ -748,20 +756,13 @@ private struct GoProWiFiFields: View {
                     ForEach(cameraManager.goProNetworks, id: \.self) { ssid in
                         Text(ssid).tag(ssid)
                     }
+                    Divider()
+                    Text("Find Networks Again").tag(Self.findNetworksTag)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .frame(maxWidth: .infinity)
-                Button(action: { cameraManager.scanGoProNetworks() }) {
-                    Image(systemName: "wifi")
-                }
-                .buttonStyle(.bordered)
                 .disabled(cameraManager.isScanningGoPro)
-                .help("Find networks the GoPro and this Mac both know")
-                Circle()
-                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                    .help(cameraManager.networkSourceConnected ? "Connected" : "Connecting")
             }
             // Only there when a password is actually needed
             if cameraManager.goProNeedsPassword {
@@ -773,13 +774,14 @@ private struct GoProWiFiFields: View {
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            // Frames arriving are the truth; the helper's last step can lag behind them
-            if cameraManager.networkSourceConnected {
-                Text("Streaming")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else if !cameraManager.goProStatus.isEmpty {
-                Text(cameraManager.goProStatus)
+            // One status line: the dot says whether video is arriving, the text says what is happening.
+            // Frames arriving are the truth; the helper's last step can lag behind them.
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(cameraManager.networkSourceConnected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(cameraManager.networkSourceConnected ? "Streaming"
+                     : (cameraManager.goProStatus.isEmpty ? "Not connected" : cameraManager.goProStatus))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(2)
