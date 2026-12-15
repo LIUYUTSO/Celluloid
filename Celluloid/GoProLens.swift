@@ -37,27 +37,24 @@ enum GoProUSB {
         return nil
     }
 
-    /// Restart the webcam with the new lens; the GoPro Webcam extension picks the stream back up
+    /// The HERO11 shows up as a plain USB (UVC) camera, so set its webcam lens setting (43) directly
     static func setLens(_ lens: GoProLens, completion: @escaping (String?) -> Void) {
-        guard let camera = cameraAddress() else {
+        guard let camera = cameraAddress(),
+              let url = URL(string: "http://\(camera):8080/gopro/camera/setting?setting=43&option=\(lens.rawValue)") else {
             completion("GoPro USB network not found")
             return
         }
-        let base = "http://\(camera):8080/gopro/webcam"
-        get("\(base)/stop") { _ in
-            get("\(base)/start?fov=\(lens.rawValue)") { ok in
-                logger.info("USB lens \(lens.title, privacy: .public): \(ok ? "ok" : "failed", privacy: .public)")
-                completion(ok ? nil : "The GoPro did not accept the lens change")
-            }
-        }
-    }
-
-    private static func get(_ url: String, completion: @escaping (Bool) -> Void) {
-        guard let url = URL(string: url) else { return completion(false) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
         URLSession.shared.dataTask(with: request) { _, response, error in
-            completion(error == nil && (response as? HTTPURLResponse)?.statusCode == 200)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            logger.info("USB lens \(lens.title, privacy: .public): HTTP \(code)")
+            switch code {
+            case 200: completion(nil)
+            // Seen while the camera was also livestreaming over Wi-Fi
+            case 500: completion("The GoPro is busy (a Wi-Fi stream may be running)")
+            default: completion("The GoPro did not accept the lens change")
+            }
         }.resume()
     }
 }

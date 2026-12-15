@@ -607,7 +607,11 @@ class CameraManager: NSObject, ObservableObject {
         goProLens = lens
         UserDefaults.standard.set(lens.rawValue, forKey: SettingsKey.goProLens)
         if selectedSource == .goProWiFi {
-            reconnectGoPro()
+            if let client = networkClient as? GoProWiFiClient {
+                client.setLens(lens)
+            } else {
+                reconnectGoPro()
+            }
         } else if isGoProSource {
             goProStatus = "Switching to \(lens.title)"
             GoProUSB.setLens(lens) { error in

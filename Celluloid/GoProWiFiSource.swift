@@ -33,7 +33,7 @@ final class GoProWiFiClient: NetworkFrameClient {
 
     private let ssid: String
     private let password: String
-    private let lens: GoProLens
+    private var lens: GoProLens
     private let queue = DispatchQueue(label: "com.celluloid.gopro")
     private let workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("acam-gopro", isDirectory: true)
     private var server: Process?
@@ -75,6 +75,15 @@ final class GoProWiFiClient: NetworkFrameClient {
             let url = "rtmp://\(lan.address):\(Self.rtmpPort)/\(Self.streamPath)?user=\(user)&pass=\(pass)"
             startCamera(tools: tools, url: url)
             startDecoder(tools: tools)
+        }
+    }
+
+    /// Change the lens on the running stream without dropping Bluetooth or Wi-Fi
+    func setLens(_ lens: GoProLens) {
+        queue.async { [self] in
+            self.lens = lens  // a helper restart keeps the new lens
+            guard let input = cameraInput else { return }
+            try? input.fileHandleForWriting.write(contentsOf: Data("lens \(lens.rawValue)\n".utf8))
         }
     }
 

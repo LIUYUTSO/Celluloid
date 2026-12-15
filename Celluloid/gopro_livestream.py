@@ -5,6 +5,7 @@ Run by GoProWiFiClient with the Open GoPro SDK's Python:
     python gopro_livestream.py --scan     (prints "network: <ssid>" for each network the camera sees)
 The Wi-Fi password arrives as the first line of stdin, so it never shows in the process list.
 The stream stops on SIGTERM or when stdin closes (A CAM quit or crashed).
+Later stdin lines "lens <n>" restart the stream with that lens over the same Bluetooth link.
 Each progress line starts with "status: " so A CAM can show it.
 """
 
@@ -58,11 +59,21 @@ async def main(ssid: str, url: str, lens: int | None) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
 
-    def wait_for_stdin_close() -> None:
-        sys.stdin.read()
-        loop.call_soon_threadsafe(stop.set)
+    lens_changed = asyncio.Event()
+    wanted = {"lens": lens}
 
-    threading.Thread(target=wait_for_stdin_close, daemon=True).start()
+    def set_lens(value: int) -> None:
+        wanted["lens"] = value
+        lens_changed.set()
+
+    def read_commands() -> None:
+        for line in sys.stdin:
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "lens" and parts[1].isdigit():
+                loop.call_soon_threadsafe(set_lens, int(parts[1]))
+        loop.call_soon_threadsafe(stop.set)  # stdin closed
+
+    threading.Thread(target=read_commands, daemon=True).start()
 
     status("Connecting over Bluetooth")
     async with WirelessGoPro(interfaces={WirelessGoPro.Interface.BLE}) as gopro:
@@ -72,25 +83,37 @@ async def main(ssid: str, url: str, lens: int | None) -> int:
             status(f"Wi-Fi failed: {result.failure()}")
             return 1
 
-        status("Starting stream")
-        result = await gopro.streaming.start_stream(
-            streaming.StreamType.LIVE,
-            streaming.LivestreamOptions(
-                url=url,
-                minimum_bitrate=1000,
-                starting_bitrate=2500,
-                maximum_bitrate=4000,
-                resolution=proto.EnumWindowSize.WINDOW_SIZE_720,
-                encode=False,  # Don't also record to the SD card: saves battery and heat
-                fov=lens,
-            ),
-        )
-        if not is_successful(result):
-            status(f"Stream failed: {result.failure()}")
-            return 1
+        while True:
+            lens_changed.clear()
+            status("Starting stream")
+            result = await gopro.streaming.start_stream(
+                streaming.StreamType.LIVE,
+                streaming.LivestreamOptions(
+                    url=url,
+                    minimum_bitrate=1000,
+                    starting_bitrate=2500,
+                    maximum_bitrate=4000,
+                    resolution=proto.EnumWindowSize.WINDOW_SIZE_720,
+                    encode=False,  # Don't also record to the SD card: saves battery and heat
+                    fov=wanted["lens"],
+                ),
+            )
+            if not is_successful(result):
+                status(f"Stream failed: {result.failure()}")
+                return 1
 
-        status("Streaming")
-        await stop.wait()
+            status("Streaming")
+            stop_wait = asyncio.ensure_future(stop.wait())
+            lens_wait = asyncio.ensure_future(lens_changed.wait())
+            await asyncio.wait({stop_wait, lens_wait}, return_when=asyncio.FIRST_COMPLETED)
+            stop_wait.cancel()
+            lens_wait.cancel()
+            if stop.is_set():
+                break
+            # Several quick taps collapse into one restart with the last lens
+            await asyncio.sleep(0.5)
+            status("Changing lens")
+            await gopro.streaming.stop_active_stream()
 
         status("Stopping stream")
         await gopro.streaming.stop_active_stream()
