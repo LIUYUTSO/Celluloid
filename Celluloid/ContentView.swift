@@ -159,6 +159,10 @@ struct ContentView: View {
                             .padding(.horizontal)
                             .padding(.bottom, 8)
 
+                        BackgroundBlurRow(cameraManager: cameraManager)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
                         // Source selector (Mac cameras + DroidCam + GoPro Wi-Fi) and rotation
                         HStack {
                             Picker("Camera", selection: Binding(
@@ -511,6 +515,33 @@ struct FaceBlurRow: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+        }
+    }
+}
+
+/// Background blur switch, with its strength slider shown while it is on
+struct BackgroundBlurRow: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "person.and.background.dotted")
+                    .frame(width: 20)
+                    .foregroundColor(.secondary)
+                Text("Blur Background")
+                    .font(.caption)
+                Spacer()
+                Toggle("Blur Background", isOn: $cameraManager.blurBackground)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            if cameraManager.blurBackground {
+                AdjustmentSlider(title: "Strength", value: $cameraManager.backgroundStrength,
+                                 range: BackgroundBlur.strengthRange, icon: "drop.halffull")
+            }
         }
     }
 }

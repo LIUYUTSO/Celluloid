@@ -182,9 +182,28 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // Keeps people sharp and hides the room. Like blurFaces, Reset All leaves the switch alone
+    @MainActor @Published var blurBackground = false {
+        didSet {
+            let blurBackground = blurBackground
+            frameSettings.withLock { $0.blurBackground = blurBackground }
+            saveSettingsDebounced()
+        }
+    }
+    @MainActor @Published var backgroundStrength = BackgroundBlur.defaultStrength {
+        didSet {
+            let backgroundStrength = backgroundStrength
+            frameSettings.withLock { $0.backgroundStrength = backgroundStrength }
+            saveSettingsDebounced()
+        }
+    }
+
     // Copies of the settings read on the frame queue, before hopping to the main actor
-    private let frameSettings = OSAllocatedUnfairLock(initialState: (rotation: 0, blurFaces: false, faceMask: FaceMaskSettings()))
+    private let frameSettings = OSAllocatedUnfairLock(initialState: (
+        rotation: 0, blurFaces: false, faceMask: FaceMaskSettings(),
+        blurBackground: false, backgroundStrength: BackgroundBlur.defaultStrength))
     private let faceMasker = FaceMasker()
+    private let backgroundBlur = BackgroundBlur()
 
     // Output boundary, dragged in the preview (persisted with debouncing)
     @MainActor @Published var cropRegion: CropRegion = .full {
@@ -207,6 +226,8 @@ class CameraManager: NSObject, ObservableObject {
         static let cropRegion = "celluloid.cropRegion"
         static let blurFaces = "celluloid.blurFaces"
         static let faceMask = "celluloid.faceMask"
+        static let blurBackground = "celluloid.blurBackground"
+        static let backgroundStrength = "celluloid.backgroundStrength"
     }
 
     // Flag to prevent saving while loading
@@ -324,6 +345,11 @@ class CameraManager: NSObject, ObservableObject {
             noiseReduction = defaults.double(forKey: SettingsKey.noiseReduction)
         }
         blurFaces = defaults.bool(forKey: SettingsKey.blurFaces)
+        blurBackground = defaults.bool(forKey: SettingsKey.blurBackground)
+        if defaults.object(forKey: SettingsKey.backgroundStrength) != nil {
+            backgroundStrength = defaults.double(forKey: SettingsKey.backgroundStrength)
+                .clamped(to: BackgroundBlur.strengthRange)
+        }
         if let values = defaults.array(forKey: SettingsKey.faceMask) as? [Double], values.count == 4 {
             faceMask = FaceMaskSettings(
                 strength: values[0].clamped(to: FaceMaskSettings.strengthRange),
@@ -360,6 +386,8 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(shadows, forKey: SettingsKey.shadows)
         defaults.set(noiseReduction, forKey: SettingsKey.noiseReduction)
         defaults.set(blurFaces, forKey: SettingsKey.blurFaces)
+        defaults.set(blurBackground, forKey: SettingsKey.blurBackground)
+        defaults.set(backgroundStrength, forKey: SettingsKey.backgroundStrength)
         defaults.set([faceMask.strength, faceMask.size, faceMask.feather, faceMask.transition], forKey: SettingsKey.faceMask)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
     }
@@ -785,6 +813,7 @@ class CameraManager: NSObject, ObservableObject {
         shadows = 0.0
         noiseReduction = 0.0
         faceMask = FaceMaskSettings()  // The Blur Faces switch itself stays as it is
+        backgroundStrength = BackgroundBlur.defaultStrength
         cropRegion = .full
     }
 
@@ -1207,7 +1236,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         processFrame(CIImage(cvPixelBuffer: inputPixelBuffer))
     }
 
-    /// Shared pipeline for every source: rotate, find faces, filter, mask, preview, crop, output
+    /// Shared pipeline for every source: rotate, find people and faces, filter, mask, preview, crop, output
     nonisolated func processFrame(_ sourceImage: CIImage) {
         // Rotate and detect here, off the main thread, on exactly the frame that will be masked
         let settings = frameSettings.withLock { $0 }
@@ -1215,6 +1244,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         let faces: [FaceRegion]? = settings.blurFaces
             ? faceMasker.faces(in: ciImage, settings: settings.faceMask)
             : []
+        let person = settings.blurBackground ? backgroundBlur.personMask(in: ciImage) : nil
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -1225,8 +1255,12 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             }
 
             // Apply color filters ONCE (shared between preview and output)
-            // Face blur goes on here so preview, spy recordings and output all get it
-            let filteredImage = FaceMasker.blur(self.applyColorFilters(to: ciImage), faces: faces, settings: settings.faceMask)
+            // Blurs go on here so preview, spy recordings and output all get them
+            var colored = self.applyColorFilters(to: ciImage)
+            if settings.blurBackground {
+                colored = BackgroundBlur.apply(to: colored, person: person, strength: settings.backgroundStrength)
+            }
+            let filteredImage = FaceMasker.blur(colored, faces: faces, settings: settings.faceMask)
 
             // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage
