@@ -100,7 +100,12 @@ class CameraManager: NSObject, ObservableObject {
     private var networkClient: NetworkFrameClient?  // Only touched on sessionQueue
 
     // Clockwise rotation of the current source (0, 90, 180, 270), remembered per source
-    @MainActor @Published private(set) var rotation = 0
+    @MainActor @Published private(set) var rotation = 0 {
+        didSet {
+            let rotation = rotation
+            frameSettings.withLock { $0.rotation = rotation }
+        }
+    }
     @MainActor private var sourceRotations: [String: Int] = [:]
 
     // Width / height of the (rotated) source frame, so the preview and crop presets match it
@@ -161,6 +166,19 @@ class CameraManager: NSObject, ObservableObject {
         didSet { saveSettingsDebounced() }
     }
 
+    // Privacy mask over every detected face. Reset All leaves it alone so it can't uncover a face.
+    @MainActor @Published var blurFaces = false {
+        didSet {
+            let blurFaces = blurFaces
+            frameSettings.withLock { $0.blurFaces = blurFaces }
+            saveSettingsDebounced()
+        }
+    }
+
+    // Copies of the settings read on the frame queue, before hopping to the main actor
+    private let frameSettings = OSAllocatedUnfairLock(initialState: (rotation: 0, blurFaces: false))
+    private let faceMasker = FaceMasker()
+
     // Output boundary, dragged in the preview (persisted with debouncing)
     @MainActor @Published var cropRegion: CropRegion = .full {
         didSet { saveSettingsDebounced() }
@@ -180,6 +198,7 @@ class CameraManager: NSObject, ObservableObject {
         static let goProLens = "celluloid.goProLens"
         static let sourceRotations = "celluloid.sourceRotations"
         static let cropRegion = "celluloid.cropRegion"
+        static let blurFaces = "celluloid.blurFaces"
     }
 
     // Flag to prevent saving while loading
@@ -296,6 +315,7 @@ class CameraManager: NSObject, ObservableObject {
         if defaults.object(forKey: SettingsKey.noiseReduction) != nil {
             noiseReduction = defaults.double(forKey: SettingsKey.noiseReduction)
         }
+        blurFaces = defaults.bool(forKey: SettingsKey.blurFaces)
         if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
             cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
         }
@@ -324,6 +344,7 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(temperature, forKey: SettingsKey.temperature)
         defaults.set(shadows, forKey: SettingsKey.shadows)
         defaults.set(noiseReduction, forKey: SettingsKey.noiseReduction)
+        defaults.set(blurFaces, forKey: SettingsKey.blurFaces)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
     }
 
@@ -1169,19 +1190,24 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         processFrame(CIImage(cvPixelBuffer: inputPixelBuffer))
     }
 
-    /// Shared pipeline for every source: rotate, filter, preview, crop, output
+    /// Shared pipeline for every source: rotate, find faces, filter, mask, preview, crop, output
     nonisolated func processFrame(_ sourceImage: CIImage) {
+        // Rotate and detect here, off the main thread, on exactly the frame that will be masked
+        let settings = frameSettings.withLock { $0 }
+        let ciImage = sourceImage.rotated(clockwiseDegrees: settings.rotation)
+        let faces: [CGRect]? = settings.blurFaces ? faceMasker.faces(in: ciImage) : []
+
         Task { @MainActor [weak self] in
             guard let self = self else { return }
 
-            let ciImage = sourceImage.rotated(clockwiseDegrees: self.rotation)
             let aspect = ciImage.extent.width / ciImage.extent.height
             if abs(aspect - self.sourceAspect) > 0.001 {
                 self.sourceAspect = aspect
             }
 
             // Apply color filters ONCE (shared between preview and output)
-            let filteredImage = self.applyColorFilters(to: ciImage)
+            // Face blur goes on here so preview, spy recordings and output all get it
+            let filteredImage = FaceMasker.blur(self.applyColorFilters(to: ciImage), faces: faces)
 
             // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage

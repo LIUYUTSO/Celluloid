@@ -155,6 +155,10 @@ struct ContentView: View {
                             .padding(.horizontal)
                             .padding(.bottom, 8)
 
+                        FaceBlurRow(cameraManager: cameraManager)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
                         // Source selector (Mac cameras + DroidCam + GoPro Wi-Fi) and rotation
                         HStack {
                             Picker("Camera", selection: Binding(
@@ -470,6 +474,25 @@ struct CropPresetsRow: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+        }
+    }
+}
+
+struct FaceBlurRow: View {
+    @ObservedObject var cameraManager: CameraManager
+
+    var body: some View {
+        HStack {
+            Image(systemName: "face.dashed")
+                .frame(width: 20)
+                .foregroundColor(.secondary)
+            Text("Blur Faces")
+                .font(.caption)
+            Spacer()
+            Toggle("Blur Faces", isOn: $cameraManager.blurFaces)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
         }
     }
 }
