@@ -226,6 +226,7 @@ class CameraManager: NSObject, ObservableObject {
         static let cropRegion = "celluloid.cropRegion"
         static let blurFaces = "celluloid.blurFaces"
         static let faceMask = "celluloid.faceMask"
+        static let faceMaskBottom = "celluloid.faceMask.bottom"
         static let blurBackground = "celluloid.blurBackground"
         static let backgroundStrength = "celluloid.backgroundStrength"
     }
@@ -356,6 +357,10 @@ class CameraManager: NSObject, ObservableObject {
                 size: values[1].clamped(to: FaceMaskSettings.sizeRange),
                 feather: values[2].clamped(to: FaceMaskSettings.featherRange))
         }
+        if defaults.object(forKey: SettingsKey.faceMaskBottom) != nil {
+            faceMask.bottom = defaults.double(forKey: SettingsKey.faceMaskBottom)
+                .clamped(to: FaceMaskSettings.bottomRange)
+        }
         if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
             cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
         }
@@ -388,6 +393,7 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(blurBackground, forKey: SettingsKey.blurBackground)
         defaults.set(backgroundStrength, forKey: SettingsKey.backgroundStrength)
         defaults.set([faceMask.strength, faceMask.size, faceMask.feather], forKey: SettingsKey.faceMask)
+        defaults.set(faceMask.bottom, forKey: SettingsKey.faceMaskBottom)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
     }
 

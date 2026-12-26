@@ -16,10 +16,12 @@ nonisolated struct FaceMaskSettings: Equatable, Sendable {
     var strength = 0.5     // 0...1, how heavy the blur is
     var size = 1.0         // Oval size relative to the default
     var feather = 0.5      // 0...1, how far the blur ramps down past the oval
+    var bottom = 0.1       // Share of the oval's height cut off from below; 0.1 is about the chin
 
     static let strengthRange = 0.0...1.0
     static let sizeRange = 0.9...1.6
     static let featherRange = 0.0...1.0
+    static let bottomRange = 0.0...0.4
 }
 
 /// One oval to blur, in image coordinates
@@ -76,7 +78,7 @@ nonisolated final class FaceMasker: @unchecked Sendable {
         }
     }
 
-    /// The mask sits exactly where this frame's faces are; only faces the detector lost linger
+    /// The mask follows this frame's faces; only faces the detector lost linger
     private func update(with found: [CGRect], now: CFTimeInterval) {
         // Pair each detection with at most one remembered face, nearest first
         var pairs: [(track: Int, detection: Int, distance: CGFloat)] = []
@@ -95,12 +97,29 @@ nonisolated final class FaceMasker: @unchecked Sendable {
         for pair in pairs where !matchedTracks.contains(pair.track) && !matchedDetections.contains(pair.detection) {
             matchedTracks.insert(pair.track)
             matchedDetections.insert(pair.detection)
-            tracks[pair.track].rect = found[pair.detection]
+            tracks[pair.track].rect = Self.follow(tracks[pair.track].rect, to: found[pair.detection])
             tracks[pair.track].lastSeen = now
         }
 
         tracks += found.indices.filter { !matchedDetections.contains($0) }.map { Track(rect: found[$0], lastSeen: now) }
         tracks.removeAll { now - $0.lastSeen > Self.holdDuration + Self.fadeDuration }
+    }
+
+    /// The detector's box trembles even on a motionless face. A small offset is that tremor, so
+    /// barely move; a larger one is the face moving, so go straight there and leave no trail.
+    private static func follow(_ old: CGRect, to new: CGRect) -> CGRect {
+        func weight(_ change: CGFloat, _ tremor: CGFloat, _ movement: CGFloat) -> CGFloat {
+            0.05 + 0.95 * max(0, min(1, (change / old.width - tremor) / (movement - tremor)))
+        }
+        let position = weight(hypot(new.midX - old.midX, new.midY - old.midY), 0.015, 0.05)
+        // Size trembles more than position does
+        let size = weight(max(abs(new.width - old.width), abs(new.height - old.height)), 0.03, 0.12)
+
+        let width = old.width + (new.width - old.width) * size
+        let height = old.height + (new.height - old.height) * size
+        let midX = old.midX + (new.midX - old.midX) * position
+        let midY = old.midY + (new.midY - old.midY) * position
+        return CGRect(x: midX - width / 2, y: midY - height / 2, width: width, height: height)
     }
 
     /// The detector boxes eyebrows to chin; grow it to take in the forehead, hair and ears
@@ -136,8 +155,20 @@ nonisolated final class FaceMasker: @unchecked Sendable {
             oval.color1 = .black
             guard let circle = oval.outputImage else { return Self.blur(image, faces: nil, settings: settings) }
 
-            let placed = circle.transformed(by: CGAffineTransform(scaleX: face.rect.width / 200, y: face.rect.height / 200)
+            var placed = circle.transformed(by: CGAffineTransform(scaleX: face.rect.width / 200, y: face.rect.height / 200)
                 .concatenating(CGAffineTransform(translationX: face.rect.midX, y: face.rect.midY)))
+            if settings.bottom > 0 {
+                // Fade to nothing below the cut line, over a band that widens with feather
+                let cut = face.rect.minY + face.rect.height * settings.bottom
+                let trim = CIFilter.linearGradient()
+                trim.point0 = CGPoint(x: face.rect.midX, y: cut - face.rect.height * (0.04 + 0.12 * settings.feather))
+                trim.color0 = .black
+                trim.point1 = CGPoint(x: face.rect.midX, y: cut)
+                trim.color1 = .white
+                if let keep = trim.outputImage {
+                    placed = placed.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: keep])
+                }
+            }
             mask = placed.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
         }
 

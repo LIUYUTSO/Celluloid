@@ -497,6 +497,8 @@ struct FaceBlurRow: View {
                                  range: FaceMaskSettings.sizeRange, icon: "arrow.up.left.and.arrow.down.right")
                 AdjustmentSlider(title: "Feather", value: $cameraManager.faceMask.feather,
                                  range: FaceMaskSettings.featherRange, icon: "circle.dotted")
+                AdjustmentSlider(title: "Bottom Crop", value: $cameraManager.faceMask.bottom,
+                                 range: FaceMaskSettings.bottomRange, icon: "crop")
             }
         }
     }

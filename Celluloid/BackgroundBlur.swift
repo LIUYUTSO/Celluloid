@@ -19,6 +19,8 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
     private var handler = VNSequenceRequestHandler()
     private var request = BackgroundBlur.makeRequest()
     private var extent = CGRect.null
+    private var scene = SceneMemory()
+    private let context = CIContext(options: [.cacheIntermediates: false])
 
     private static func makeRequest() -> VNGeneratePersonSegmentationRequest {
         let request = VNGeneratePersonSegmentationRequest()
@@ -36,6 +38,7 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
         if image.extent != extent {
             handler = VNSequenceRequestHandler()
             request = Self.makeRequest()
+            scene = SceneMemory()
             extent = image.extent
         }
 
@@ -47,11 +50,45 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
         }
         guard let buffer = request.results?.first?.pixelBuffer else { return nil }
 
-        // The mask is smaller than the frame; stretch it back. Its values are coverage, not color
-        let mask = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
-        return mask.transformed(by: CGAffineTransform(scaleX: extent.width / mask.extent.width,
-                                                      y: extent.height / mask.extent.height)
-            .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY)))
+        // The mask's values are coverage, not color
+        let ai = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        return steadied(ai, over: image)
+    }
+
+    /// Check the AI's mask against the remembered scene, at a size the CPU can walk every frame
+    private func steadied(_ ai: CIImage, over image: CIImage) -> CIImage {
+        let width = SceneMemory.width, height = SceneMemory.height
+        let size = CGSize(width: width, height: height)
+        let bounds = CGRect(origin: .zero, size: size)
+
+        func pixels(_ input: CIImage, colorSpace: CGColorSpace?) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            let fitted = input
+                .transformed(by: CGAffineTransform(translationX: -input.extent.minX, y: -input.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: size.width / input.extent.width,
+                                                   y: size.height / input.extent.height))
+            context.render(fitted, toBitmap: &bytes, rowBytes: width * 4, bounds: bounds, format: .RGBA8,
+                           colorSpace: colorSpace)
+            return bytes
+        }
+
+        // Average the frame over small blocks first, so sensor noise doesn't look like movement
+        let blocks = image.clampedToExtent()
+            .applyingGaussianBlur(sigma: image.extent.width / size.width / 2)
+            .cropped(to: image.extent)
+        let frame = pixels(blocks, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        let coverage = pixels(ai, colorSpace: nil)
+        let person = (0..<width * height).map { coverage[$0 * 4] }
+
+        let mask = scene.steady(frame: frame, person: person)
+        let small = CIImage(bitmapData: Data(mask), bytesPerRow: width, size: size, format: .L8, colorSpace: nil)
+        // Back to frame size, with a slight blur so the outline ramps smoothly
+        return small.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: image.extent.width / size.width,
+                                               y: image.extent.height / size.height))
+            .applyingGaussianBlur(sigma: image.extent.width / size.width)
+            .transformed(by: CGAffineTransform(translationX: image.extent.minX, y: image.extent.minY))
+            .cropped(to: image.extent)
     }
 
     /// Blur what `person` doesn't cover, or the whole frame when it is nil
