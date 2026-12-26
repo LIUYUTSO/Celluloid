@@ -11,17 +11,15 @@ import os.log
 
 private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "FaceMasker")
 
-/// The look and timing of the face mask, adjustable from the panel
+/// The look of the face mask, adjustable from the panel
 nonisolated struct FaceMaskSettings: Equatable, Sendable {
     var strength = 0.5     // 0...1, how heavy the blur is
     var size = 1.0         // Oval size relative to the default
-    var feather = 0.5      // 0...1, how far the soft edge reaches past the oval
-    var transition = 0.4   // Seconds the mask takes to catch up and to fade out
+    var feather = 0.5      // 0...1, how far the blur ramps down past the oval
 
     static let strengthRange = 0.0...1.0
     static let sizeRange = 0.9...1.6
     static let featherRange = 0.0...1.0
-    static let transitionRange = 0.0...1.5
 }
 
 /// One oval to blur, in image coordinates
@@ -35,6 +33,7 @@ nonisolated struct FaceRegion: Equatable, Sendable {
 nonisolated final class FaceMasker: @unchecked Sendable {
     /// How long a face stays fully blurred after the detector loses it (turned head, hand in the way)
     private static let holdDuration: CFTimeInterval = 0.75
+    private static let fadeDuration: CFTimeInterval = 0.25
 
     private struct Track {
         var rect: CGRect
@@ -44,7 +43,6 @@ nonisolated final class FaceMasker: @unchecked Sendable {
     private let lock = NSLock()
     private var tracks: [Track] = []  // Only touched under lock
     private var trackedExtent = CGRect.null
-    private var lastFrameTime: CFTimeInterval = 0
 
     /// Regions to blur. nil means detection failed, so blur everything.
     func faces(in image: CIImage, settings: FaceMaskSettings, now: CFTimeInterval = CACurrentMediaTime()) -> [FaceRegion]? {
@@ -67,24 +65,19 @@ nonisolated final class FaceMasker: @unchecked Sendable {
         }
 
         let found = (request.results ?? []).map { Self.padded($0.boundingBox, in: extent) }
-        update(with: found, settings: settings, now: now)
+        update(with: found, now: now)
 
         return tracks.map { track in
             let fading = now - track.lastSeen - Self.holdDuration
-            let opacity = fading <= 0 ? 1 : max(0, 1 - fading / max(settings.transition, 0.001))
+            let opacity = fading <= 0 ? 1 : max(0, 1 - fading / Self.fadeDuration)
             let grow = (settings.size - 1) / 2
             return FaceRegion(rect: track.rect.insetBy(dx: -track.rect.width * grow, dy: -track.rect.height * grow),
                               opacity: opacity)
         }
     }
 
-    private func update(with found: [CGRect], settings: FaceMaskSettings, now: CFTimeInterval) {
-        // Share of the remaining distance covered this frame; about 95% after `transition` seconds
-        let step = settings.transition > 0
-            ? 1 - exp(-max(now - lastFrameTime, 0) / (settings.transition / 3))
-            : 1
-        lastFrameTime = now
-
+    /// The mask sits exactly where this frame's faces are; only faces the detector lost linger
+    private func update(with found: [CGRect], now: CFTimeInterval) {
         // Pair each detection with at most one remembered face, nearest first
         var pairs: [(track: Int, detection: Int, distance: CGFloat)] = []
         for (t, track) in tracks.enumerated() {
@@ -102,22 +95,12 @@ nonisolated final class FaceMasker: @unchecked Sendable {
         for pair in pairs where !matchedTracks.contains(pair.track) && !matchedDetections.contains(pair.detection) {
             matchedTracks.insert(pair.track)
             matchedDetections.insert(pair.detection)
-            tracks[pair.track].rect = Self.eased(tracks[pair.track].rect, toward: found[pair.detection], step: step)
+            tracks[pair.track].rect = found[pair.detection]
             tracks[pair.track].lastSeen = now
         }
 
         tracks += found.indices.filter { !matchedDetections.contains($0) }.map { Track(rect: found[$0], lastSeen: now) }
-        tracks.removeAll { now - $0.lastSeen > Self.holdDuration + settings.transition }
-    }
-
-    /// Edges move outward at once, so the face is never left uncovered, and draw back gradually,
-    /// which takes the jitter out of the detector's boxes
-    private static func eased(_ old: CGRect, toward new: CGRect, step: Double) -> CGRect {
-        let minX = new.minX < old.minX ? new.minX : old.minX + (new.minX - old.minX) * step
-        let minY = new.minY < old.minY ? new.minY : old.minY + (new.minY - old.minY) * step
-        let maxX = new.maxX > old.maxX ? new.maxX : old.maxX + (new.maxX - old.maxX) * step
-        let maxY = new.maxY > old.maxY ? new.maxY : old.maxY + (new.maxY - old.maxY) * step
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        tracks.removeAll { now - $0.lastSeen > Self.holdDuration + Self.fadeDuration }
     }
 
     /// The detector boxes eyebrows to chin; grow it to take in the forehead, hair and ears
@@ -136,38 +119,64 @@ nonisolated final class FaceMasker: @unchecked Sendable {
 
         // Scale the blur with the face so a close-up is as unreadable as a distant one
         let faceWidth = faces?.map(\.rect.width).max() ?? image.extent.width
-        let blurred = image.clampedToExtent()
-            .applyingGaussianBlur(sigma: faceWidth * (0.055 + 0.075 * settings.strength))
-            .cropped(to: image.extent)
+        let radius = faceWidth * (0.055 + 0.075 * settings.strength)
 
-        guard let faces else { return blurred }
+        guard let faces else {
+            return image.clampedToExtent().applyingGaussianBlur(sigma: radius).cropped(to: image.extent)
+        }
 
         var mask = CIImage(color: .black)
         for face in faces {
             let oval = CIFilter.radialGradient()
             oval.center = .zero
-            // 100 is the oval's edge. The solid part stays put; feather only widens the fade outward.
+            // 100 is the oval's edge. The solid part stays put; feather only lengthens the ramp outward.
             oval.radius0 = 90
             oval.radius1 = Float(92 + 68 * settings.feather)
             oval.color0 = CIColor(red: face.opacity, green: face.opacity, blue: face.opacity)
             oval.color1 = .black
-            guard let circle = oval.outputImage else { return blurred }
+            guard let circle = oval.outputImage else { return Self.blur(image, faces: nil, settings: settings) }
 
             let placed = circle.transformed(by: CGAffineTransform(scaleX: face.rect.width / 200, y: face.rect.height / 200)
                 .concatenating(CGAffineTransform(translationX: face.rect.midX, y: face.rect.midY)))
             mask = placed.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
         }
 
-        // Ease both ends of the fade (3x² - 2x³) so the feather has no visible rim
+        // Ease both ends of the ramp (3x² - 2x³) so it has no visible rim
         let curve = CIVector(x: 0, y: 0, z: 3, w: -2)
         mask = mask.applyingFilter("CIColorPolynomial", parameters: [
             "inputRedCoefficients": curve, "inputGreenCoefficients": curve, "inputBlueCoefficients": curve
         ])
 
-        let blend = CIFilter.blendWithMask()
-        blend.inputImage = blurred
-        blend.backgroundImage = image
-        blend.maskImage = mask.cropped(to: image.extent)
-        return blend.outputImage?.cropped(to: image.extent) ?? blurred
+        // Only work on the part of the frame the ovals reach; the rest passes through untouched
+        let reach = faces.map { $0.rect.insetBy(dx: -$0.rect.width * 0.3, dy: -$0.rect.height * 0.3) }
+            .reduce(CGRect.null) { $0.union($1) }
+            .intersection(image.extent).integral
+        return ramp(image, in: reach, along: mask.cropped(to: reach), radius: radius).composited(over: image)
+            .cropped(to: image.extent)
+    }
+
+    /// Blur that grows with the mask, so sharp melts into blurred. Each step blends two nearby
+    /// radii; blending sharp straight into the full blur would show a double image.
+    private static func ramp(_ image: CIImage, in region: CGRect, along mask: CIImage, radius: Double) -> CIImage {
+        let steps = [0.06, 0.15, 0.4, 1.0]  // Share of the full radius
+        let count = CGFloat(steps.count)
+        var output = image.cropped(to: region)
+        for (index, share) in steps.enumerated() {
+            // This step fades in over its own slice of the mask's 0...1
+            let slice = mask.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: count, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: count, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: count, w: 0),
+                "inputBiasVector": CIVector(x: -CGFloat(index), y: -CGFloat(index), z: -CGFloat(index), w: 0)
+            ]).applyingFilter("CIColorClamp")
+            output = image.clampedToExtent()
+                .applyingGaussianBlur(sigma: radius * share)
+                .cropped(to: region)
+                .applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: output,
+                    kCIInputMaskImageKey: slice
+                ])
+        }
+        return output.cropped(to: region)
     }
 }

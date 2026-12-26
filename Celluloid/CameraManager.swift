@@ -350,12 +350,11 @@ class CameraManager: NSObject, ObservableObject {
             backgroundStrength = defaults.double(forKey: SettingsKey.backgroundStrength)
                 .clamped(to: BackgroundBlur.strengthRange)
         }
-        if let values = defaults.array(forKey: SettingsKey.faceMask) as? [Double], values.count == 4 {
+        if let values = defaults.array(forKey: SettingsKey.faceMask) as? [Double], values.count >= 3 {
             faceMask = FaceMaskSettings(
                 strength: values[0].clamped(to: FaceMaskSettings.strengthRange),
                 size: values[1].clamped(to: FaceMaskSettings.sizeRange),
-                feather: values[2].clamped(to: FaceMaskSettings.featherRange),
-                transition: values[3].clamped(to: FaceMaskSettings.transitionRange))
+                feather: values[2].clamped(to: FaceMaskSettings.featherRange))
         }
         if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
             cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
@@ -388,7 +387,7 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(blurFaces, forKey: SettingsKey.blurFaces)
         defaults.set(blurBackground, forKey: SettingsKey.blurBackground)
         defaults.set(backgroundStrength, forKey: SettingsKey.backgroundStrength)
-        defaults.set([faceMask.strength, faceMask.size, faceMask.feather, faceMask.transition], forKey: SettingsKey.faceMask)
+        defaults.set([faceMask.strength, faceMask.size, faceMask.feather], forKey: SettingsKey.faceMask)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
     }
 
