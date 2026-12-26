@@ -478,10 +478,28 @@ struct CropPresetsRow: View {
     }
 }
 
+/// Face blur switch, with the mask's sliders shown while it is on
 struct FaceBlurRow: View {
     @ObservedObject var cameraManager: CameraManager
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            toggleRow
+
+            if cameraManager.blurFaces {
+                AdjustmentSlider(title: "Strength", value: $cameraManager.faceMask.strength,
+                                 range: FaceMaskSettings.strengthRange, icon: "drop.halffull")
+                AdjustmentSlider(title: "Size", value: $cameraManager.faceMask.size,
+                                 range: FaceMaskSettings.sizeRange, icon: "arrow.up.left.and.arrow.down.right")
+                AdjustmentSlider(title: "Feather", value: $cameraManager.faceMask.feather,
+                                 range: FaceMaskSettings.featherRange, icon: "circle.dotted")
+                AdjustmentSlider(title: "Transition", value: $cameraManager.faceMask.transition,
+                                 range: FaceMaskSettings.transitionRange, icon: "timer")
+            }
+        }
+    }
+
+    private var toggleRow: some View {
         HStack {
             Image(systemName: "face.dashed")
                 .frame(width: 20)

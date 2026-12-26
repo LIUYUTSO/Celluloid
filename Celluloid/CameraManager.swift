@@ -174,9 +174,16 @@ class CameraManager: NSObject, ObservableObject {
             saveSettingsDebounced()
         }
     }
+    @MainActor @Published var faceMask = FaceMaskSettings() {
+        didSet {
+            let faceMask = faceMask
+            frameSettings.withLock { $0.faceMask = faceMask }
+            saveSettingsDebounced()
+        }
+    }
 
     // Copies of the settings read on the frame queue, before hopping to the main actor
-    private let frameSettings = OSAllocatedUnfairLock(initialState: (rotation: 0, blurFaces: false))
+    private let frameSettings = OSAllocatedUnfairLock(initialState: (rotation: 0, blurFaces: false, faceMask: FaceMaskSettings()))
     private let faceMasker = FaceMasker()
 
     // Output boundary, dragged in the preview (persisted with debouncing)
@@ -199,6 +206,7 @@ class CameraManager: NSObject, ObservableObject {
         static let sourceRotations = "celluloid.sourceRotations"
         static let cropRegion = "celluloid.cropRegion"
         static let blurFaces = "celluloid.blurFaces"
+        static let faceMask = "celluloid.faceMask"
     }
 
     // Flag to prevent saving while loading
@@ -316,6 +324,13 @@ class CameraManager: NSObject, ObservableObject {
             noiseReduction = defaults.double(forKey: SettingsKey.noiseReduction)
         }
         blurFaces = defaults.bool(forKey: SettingsKey.blurFaces)
+        if let values = defaults.array(forKey: SettingsKey.faceMask) as? [Double], values.count == 4 {
+            faceMask = FaceMaskSettings(
+                strength: values[0].clamped(to: FaceMaskSettings.strengthRange),
+                size: values[1].clamped(to: FaceMaskSettings.sizeRange),
+                feather: values[2].clamped(to: FaceMaskSettings.featherRange),
+                transition: values[3].clamped(to: FaceMaskSettings.transitionRange))
+        }
         if let values = defaults.array(forKey: SettingsKey.cropRegion) as? [Double], values.count == 4 {
             cropRegion = CropRegion(x: values[0], y: values[1], width: values[2], height: values[3])
         }
@@ -345,6 +360,7 @@ class CameraManager: NSObject, ObservableObject {
         defaults.set(shadows, forKey: SettingsKey.shadows)
         defaults.set(noiseReduction, forKey: SettingsKey.noiseReduction)
         defaults.set(blurFaces, forKey: SettingsKey.blurFaces)
+        defaults.set([faceMask.strength, faceMask.size, faceMask.feather, faceMask.transition], forKey: SettingsKey.faceMask)
         defaults.set([cropRegion.x, cropRegion.y, cropRegion.width, cropRegion.height], forKey: SettingsKey.cropRegion)
     }
 
@@ -768,6 +784,7 @@ class CameraManager: NSObject, ObservableObject {
         temperature = 6500
         shadows = 0.0
         noiseReduction = 0.0
+        faceMask = FaceMaskSettings()  // The Blur Faces switch itself stays as it is
         cropRegion = .full
     }
 
@@ -1195,7 +1212,9 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         // Rotate and detect here, off the main thread, on exactly the frame that will be masked
         let settings = frameSettings.withLock { $0 }
         let ciImage = sourceImage.rotated(clockwiseDegrees: settings.rotation)
-        let faces: [CGRect]? = settings.blurFaces ? faceMasker.faces(in: ciImage) : []
+        let faces: [FaceRegion]? = settings.blurFaces
+            ? faceMasker.faces(in: ciImage, settings: settings.faceMask)
+            : []
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -1207,7 +1226,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
 
             // Apply color filters ONCE (shared between preview and output)
             // Face blur goes on here so preview, spy recordings and output all get it
-            let filteredImage = FaceMasker.blur(self.applyColorFilters(to: ciImage), faces: faces)
+            let filteredImage = FaceMasker.blur(self.applyColorFilters(to: ciImage), faces: faces, settings: settings.faceMask)
 
             // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage
