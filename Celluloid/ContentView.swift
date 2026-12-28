@@ -91,13 +91,6 @@ struct ContentView: View {
                                 .foregroundStyle(.white)
                             }
                         }
-                        // Outside the mirrored layers so the dot stays top-left
-                        .overlay(alignment: .topLeading) {
-                            if cameraManager.hasUsableVideoSource && cameraManager.isStreaming {
-                                BreathingDot()
-                                    .padding(8)
-                            }
-                        }
                         .overlay {
                             if (cameraManager.selectedSource == .droidCam || cameraManager.selectedSource == .goProWiFi)
                                 && !cameraManager.networkSourceConnected {
@@ -321,26 +314,6 @@ struct ContentView: View {
             }
         }
         .frame(width: 360, height: 700)
-    }
-}
-
-/// Red recording dot that slowly pulses while streaming (static when Reduce Motion is on)
-struct BreathingDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dimmed = false
-
-    var body: some View {
-        Circle()
-            .fill(Color.red)
-            .frame(width: 10, height: 10)
-            .opacity(dimmed ? 0.3 : 1.0)
-            .accessibilityLabel("Streaming")
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                    dimmed = true
-                }
-            }
     }
 }
 

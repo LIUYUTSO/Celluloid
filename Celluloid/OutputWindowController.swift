@@ -111,13 +111,6 @@ struct OutputView: View {
 
             FrameFeedView(feed: cameraManager.outputFeed)
 
-            // Same streaming indicator as the preview, always visible
-            if cameraManager.isStreaming {
-                BreathingDot()
-                    .padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-
             if isHovering {
                 HStack(spacing: 6) {
                     OutputControlButton(
