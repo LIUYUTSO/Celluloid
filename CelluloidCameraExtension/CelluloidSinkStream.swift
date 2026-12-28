@@ -194,9 +194,14 @@ class CelluloidSinkStreamSource: NSObject, CMIOExtensionStreamSource {
                 }
             }
 
-            // Continue consuming if there are more buffers or we're still streaming
-            if self.isConsuming {
+            guard self.isConsuming else { return }
+            if sampleBuffer != nil || hasMoreSampleBuffers {
                 self.consumeNextBuffer(from: client)
+            } else {
+                // Nothing queued yet: asking again at once would spin between frames
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
+                    self.consumeNextBuffer(from: client)
+                }
             }
         }
     }
