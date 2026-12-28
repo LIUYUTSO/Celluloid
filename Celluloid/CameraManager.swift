@@ -251,6 +251,13 @@ class CameraManager: NSObject, ObservableObject {
     // Reused buffers by "width×height": output, preview and shared frames each have their own size
     @MainActor private var pixelBufferPools: [String: CVPixelBufferPool] = [:]
 
+    // Trial, off by default: send to OBS's installed virtual camera instead of Celluloid's. The installed
+    // Celluloid extension asks for frames thousands of times a second, and replacing it needs a paid signature.
+    // Turn on with: defaults write <bundle id> celluloid.useOBSCamera -bool YES
+    private let useOBSCamera = UserDefaults.standard.bool(forKey: "celluloid.useOBSCamera")
+    private var virtualCameraName: String { useOBSCamera ? "OBS Virtual Camera" : "Celluloid" }
+    private var sinkStreamName: String { useOBSCamera ? "Sink" : "Input" }
+
     // CoreMediaIO sink stream for sending frames to the camera extension
     private var sinkStreamID: CMIOStreamID = 0
     private var sinkDeviceID: CMIODeviceID = 0
@@ -497,7 +504,10 @@ class CameraManager: NSObject, ObservableObject {
             position: .unspecified
         )
         // Filter out our own virtual camera to prevent feedback loop
-        availableCameras = discoverySession.devices.filter { !$0.localizedName.contains("Celluloid") }
+        availableCameras = discoverySession.devices.filter {
+            // Never offer the camera we send to as a source
+            !$0.localizedName.contains("Celluloid") && !$0.localizedName.contains(virtualCameraName)
+        }
 
         let currentSourceIsAvailable: Bool
         switch selectedSource {
@@ -1044,16 +1054,16 @@ class CameraManager: NSObject, ObservableObject {
 
         logger.info("Found \(deviceCount) CMIO devices")
 
-        // Find Celluloid Camera device
+        // Find the virtual camera device
         for deviceID in deviceIDs {
-            if let name = getDeviceName(deviceID), name.contains("Celluloid") {
-                logger.info("Found Celluloid Camera device: \(name)")
+            if let name = getDeviceName(deviceID), name.contains(virtualCameraName) {
+                logger.info("Found virtual camera device: \(name)")
                 findSinkStream(for: deviceID)
                 return
             }
         }
 
-        print("Celluloid Camera device not found - will retry")
+        logger.info("\(self.virtualCameraName) device not found - will retry")
         retrySinkConnection()
     }
 
@@ -1113,18 +1123,18 @@ class CameraManager: NSObject, ObservableObject {
             return
         }
 
-        logger.info("Found \(streamCount) streams for Celluloid device")
+        logger.info("Found \(streamCount) streams on the virtual camera")
 
-        // Find the sink stream by name "Input"
+        // Find the sink stream by name
         for streamID in streamIDs {
-            if let name = getStreamName(streamID), name.contains("Input") {
+            if let name = getStreamName(streamID), name.contains(sinkStreamName) {
                 logger.info("Found sink stream: \(name)")
                 connectToStream(streamID)
                 return
             }
         }
 
-        logger.warning("No sink stream found on Celluloid device")
+        logger.warning("No sink stream found on the virtual camera")
     }
 
     private func getStreamName(_ streamID: CMIOStreamID) -> String? {
