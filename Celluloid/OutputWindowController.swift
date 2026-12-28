@@ -109,11 +109,7 @@ struct OutputView: View {
         ZStack(alignment: .topTrailing) {
             Color.black
 
-            if let frame = cameraManager.outputFrame {
-                Image(decorative: frame, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-            }
+            FrameFeedView(feed: cameraManager.outputFeed)
 
             // Same streaming indicator as the preview, always visible
             if cameraManager.isStreaming {

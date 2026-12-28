@@ -71,8 +71,7 @@ struct ContentView: View {
                             if cameraManager.hasUsableVideoSource {
                                 let mirror: CGFloat = (cameraManager.selectedSource == .droidCam
                                     || cameraManager.selectedSource == .goProWiFi) ? 1 : -1
-                                CameraPreviewView(image: cameraManager.currentFrame)
-                                    .scaleEffect(x: mirror, y: 1)
+                                CameraPreviewView(feed: cameraManager.previewFeed, mirrored: mirror < 0)
 
                                 CropOverlayView(cameraManager: cameraManager)
                                     .scaleEffect(x: mirror, y: 1)
@@ -346,13 +345,12 @@ struct BreathingDot: View {
 }
 
 struct CameraPreviewView: View {
-    let image: CGImage?
+    @ObservedObject var feed: FrameFeed
+    let mirrored: Bool
 
     var body: some View {
-        if let image = image {
-            Image(decorative: image, scale: 1.0)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
+        if feed.hasFrame {
+            FrameFeedView(feed: feed, mirrored: mirrored)
         } else {
             ZStack {
                 Color.black

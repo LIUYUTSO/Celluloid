@@ -27,10 +27,13 @@ struct CelluloidShared {
     static let height = 720
 }
 
+/// The panel shows the preview at 320×180 points, so this is every pixel a Retina screen can show
+private let previewPixelSize = CGSize(width: 640, height: 360)
+
 class CameraManager: NSObject, ObservableObject {
-    @MainActor @Published var currentFrame: CGImage?
-    // Rendered output (filters + crop), only produced while the pop-out window is open
-    @MainActor @Published var outputFrame: CGImage?
+    @MainActor let previewFeed = FrameFeed()
+    // Rendered output (filters + crop), only fed while the pop-out window is open
+    @MainActor let outputFeed = FrameFeed()
     @MainActor @Published var isRunning = false
     @MainActor @Published var permissionGranted = false
     @MainActor @Published var availableCameras: [AVCaptureDevice] = []
@@ -245,8 +248,8 @@ class CameraManager: NSObject, ObservableObject {
     private let metalDevice: MTLDevice?
     private let context: CIContext
 
-    // CVPixelBufferPool for efficient buffer reuse
-    private var pixelBufferPool: CVPixelBufferPool?
+    // Reused buffers by "width×height": output, preview and shared frames each have their own size
+    @MainActor private var pixelBufferPools: [String: CVPixelBufferPool] = [:]
 
     // CoreMediaIO sink stream for sending frames to the camera extension
     private var sinkStreamID: CMIOStreamID = 0
@@ -278,9 +281,6 @@ class CameraManager: NSObject, ObservableObject {
 
         super.init()
 
-        // Create pixel buffer pool for efficient buffer reuse
-        createPixelBufferPool()
-
         Task { @MainActor in
             loadSettings()
             await checkPermission()
@@ -290,24 +290,25 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func createPixelBufferPool() {
+    private func makePixelBufferPool(width: Int, height: Int) -> CVPixelBufferPool? {
         let poolAttributes: [CFString: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey: 3  // Keep 3 buffers in pool
         ]
 
         let pixelBufferAttributes: [CFString: Any] = [
-            kCVPixelBufferWidthKey: CelluloidShared.width,
-            kCVPixelBufferHeightKey: CelluloidShared.height,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,  // IOSurface-backed for zero-copy
             kCVPixelBufferMetalCompatibilityKey: true  // Metal compatible
         ]
 
+        var pool: CVPixelBufferPool?
         let status = CVPixelBufferPoolCreate(
             kCFAllocatorDefault,
             poolAttributes as CFDictionary,
             pixelBufferAttributes as CFDictionary,
-            &pixelBufferPool
+            &pool
         )
 
         if status == kCVReturnSuccess {
@@ -315,6 +316,7 @@ class CameraManager: NSObject, ObservableObject {
         } else {
             logger.error("Failed to create CVPixelBufferPool: \(status)")
         }
+        return pool
     }
 
     // MARK: - Settings Persistence
@@ -533,7 +535,7 @@ class CameraManager: NSObject, ObservableObject {
         }
 
         if previousSource != selectedSource {
-            currentFrame = nil
+            previewFeed.show(nil)
             restartSessionIfRunning()
         }
 
@@ -624,7 +626,7 @@ class CameraManager: NSObject, ObservableObject {
     func switchSource(to source: VideoSource) {
         guard source != selectedSource else { return }
         setSource(source)
-        currentFrame = nil
+        previewFeed.show(nil)
         restartSessionIfRunning()
     }
 
@@ -790,8 +792,8 @@ class CameraManager: NSObject, ObservableObject {
                 self.networkSourceConnected = connected
                 // While reconnecting the preview shows "Connecting…" and the virtual camera goes black
                 if !connected {
-                    self.currentFrame = nil
-                    self.outputFrame = nil
+                    self.previewFeed.show(nil)
+                    self.outputFeed.show(nil)
                     if self.isStreaming {
                         self.sendBlackFrame()
                     }
@@ -845,7 +847,7 @@ class CameraManager: NSObject, ObservableObject {
     @MainActor
     func outputWindowClosed() {
         outputWindowIsOpen = false
-        outputFrame = nil
+        outputFeed.show(nil)
         updateCameraState()
     }
 
@@ -1265,7 +1267,19 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             if settings.blurBackground {
                 colored = BackgroundBlur.apply(to: colored, person: person, strength: settings.backgroundStrength)
             }
-            let filteredImage = FaceMasker.blur(colored, faces: faces, settings: settings.faceMask)
+            var filteredImage = FaceMasker.blur(colored, faces: faces, settings: settings.faceMask)
+
+            let needsOutput = self.isStreaming || self.outputWindowIsOpen
+            if self.previewWindowIsOpen && needsOutput {
+                // Both are drawn from this, so run the blurs once. Color filters alone are cheaper to
+                // run twice than to store at full size.
+                let extent = filteredImage.extent
+                if settings.blurBackground || faces?.isEmpty != true,
+                   extent.origin == .zero, let shared = self.getPooledPixelBuffer(size: extent.size) {
+                    self.context.render(filteredImage, to: shared, bounds: extent, colorSpace: CGColorSpaceCreateDeviceRGB())
+                    filteredImage = CIImage(cvPixelBuffer: shared)
+                }
+            }
 
             // Preview uses filtered image without crop (shows full frame with crop overlay)
             let previewImage = filteredImage
@@ -1280,15 +1294,12 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             let outputWidth = CGFloat(CelluloidShared.width)
             let outputHeight = CGFloat(CelluloidShared.height)
 
-            // Render preview image to CGImage for SwiftUI, fitted into the output size without stretching
-            let previewScale = min(outputWidth / previewImage.extent.width, outputHeight / previewImage.extent.height)
-            let scaledPreview = previewImage.transformed(by: CGAffineTransform(scaleX: previewScale, y: previewScale))
-            if self.previewWindowIsOpen, let cgImage = self.context.createCGImage(scaledPreview, from: scaledPreview.extent) {
-                self.currentFrame = cgImage
+            if self.previewWindowIsOpen, let previewBuffer = self.renderPreview(previewImage) {
+                self.previewFeed.show(previewBuffer)
             }
 
             // Render output image (with crop) for the virtual camera and/or the pop-out window
-            if self.isStreaming || self.outputWindowIsOpen, let outputBuffer = self.getPooledPixelBuffer() {
+            if needsOutput, let outputBuffer = self.getPooledPixelBuffer() {
                 let outputScaleX = outputWidth / outputImage.extent.width
                 let outputScaleY = outputHeight / outputImage.extent.height
                 let scaledOutput = outputImage.transformed(by: CGAffineTransform(scaleX: outputScaleX, y: outputScaleY))
@@ -1301,7 +1312,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
                 )
 
                 if self.outputWindowIsOpen {
-                    self.outputFrame = self.createCGImage(from: outputBuffer)
+                    self.outputFeed.show(outputBuffer)
                 }
 
                 // Send to sink stream, only while streaming
@@ -1341,9 +1352,32 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
-    /// Get a pixel buffer from the pool for rendering
-    private func getPooledPixelBuffer() -> CVPixelBuffer? {
-        guard let pool = pixelBufferPool else {
+    /// Render the whole frame for the panel, fitted into the preview size without stretching
+    @MainActor
+    private func renderPreview(_ image: CIImage) -> CVPixelBuffer? {
+        let extent = image.extent
+        let scale = min(previewPixelSize.width / extent.width, previewPixelSize.height / extent.height)
+        let size = CGSize(width: (extent.width * scale).rounded(), height: (extent.height * scale).rounded())
+        guard let buffer = getPooledPixelBuffer(size: size) else { return nil }
+
+        let scaled = image
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: size.width / extent.width, y: size.height / extent.height),
+                         highQualityDownsample: true)
+        context.render(scaled, to: buffer, bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpaceCreateDeviceRGB())
+        return buffer
+    }
+
+    /// Get a pixel buffer from the pool for its size, output-sized by default
+    @MainActor
+    private func getPooledPixelBuffer(size: CGSize? = nil) -> CVPixelBuffer? {
+        let width = size.map { Int($0.width) } ?? CelluloidShared.width
+        let height = size.map { Int($0.height) } ?? CelluloidShared.height
+        let key = "\(width)×\(height)"
+        if pixelBufferPools[key] == nil {
+            pixelBufferPools[key] = makePixelBufferPool(width: width, height: height)
+        }
+        guard let pool = pixelBufferPools[key] else {
             logger.warning("Pixel buffer pool not available")
             return nil
         }
@@ -1356,13 +1390,12 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             return nil
         }
 
+        // Layers show untagged surfaces in the screen's own colors, which oversaturates on P3
+        if let surface = pixelBuffer.flatMap({ CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }),
+           let sRGB = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() {
+            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, sRGB)
+        }
         return pixelBuffer
-    }
-
-    /// Create CGImage from CVPixelBuffer efficiently
-    private func createCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        return context.createCGImage(ciImage, from: ciImage.extent)
     }
 
     /// Create sample buffer from CVPixelBuffer directly (no CGImage intermediate)

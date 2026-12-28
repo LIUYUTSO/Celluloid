@@ -208,4 +208,34 @@ struct CelluloidTests {
         #expect(image.rotated(clockwiseDegrees: 0).extent == image.extent)
         #expect(image.rotated(clockwiseDegrees: 360).extent == image.extent)
     }
+
+    // MARK: - Background Blur Tests
+
+    @Test func personMaskIsReusedBetweenRefreshes() throws {
+        let blur = BackgroundBlur()
+        let image = CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 360))
+
+        let first = try #require(blur.personMask(in: image, now: 10))
+        #expect(blur.personMask(in: image, now: 10.033) === first)
+        let refreshed = try #require(blur.personMask(in: image, now: 10.067))
+        #expect(refreshed !== first)
+
+        // A rotated source must not get the old outline
+        let turned = try #require(blur.personMask(in: image.rotated(clockwiseDegrees: 90), now: 10.07))
+        #expect(turned.extent.size == CGSize(width: 360, height: 640))
+    }
+
+    // MARK: - Frame Feed Tests
+
+    @Test @MainActor func frameFeedTracksWhetherThereIsAPicture() {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        let feed = FrameFeed()
+        #expect(!feed.hasFrame)
+        feed.show(buffer)
+        #expect(feed.hasFrame)
+        feed.show(nil)
+        #expect(!feed.hasFrame)
+    }
 }

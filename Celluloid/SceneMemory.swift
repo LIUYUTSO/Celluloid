@@ -9,7 +9,9 @@ nonisolated struct SceneMemory {
     static let width = 384
     static let height = 216
 
-    private static let settleFrames: UInt8 = 10  // Still and empty this long before it is remembered
+    // Tuned for the ~15 masks a second BackgroundBlur asks for
+    private static let settleFrames: UInt8 = 5  // Still and empty this long before it is remembered
+    private static let slowBlend: Float = 0.19  // Share of a slow change taken in per mask
 
     private struct Spot {
         var memory = SIMD3<Float>.zero
@@ -38,7 +40,7 @@ nonisolated struct SceneMemory {
 
                     spot.empty = ai < 0.1 && moving < 0.5 ? min(spot.empty, 254) + 1 : 0
                     if spot.empty >= Self.settleFrames {
-                        spot.memory = spot.remembered ? spot.memory + (color - spot.memory) * 0.1 : color
+                        spot.memory = spot.remembered ? spot.memory + (color - spot.memory) * Self.slowBlend : color
                         spot.remembered = true
                     }
 
@@ -50,7 +52,7 @@ nonisolated struct SceneMemory {
                     }
 
                     // Where nothing moves the mask barely changes; where something does it follows at once
-                    spot.alpha += (target - spot.alpha) * (0.1 + 0.9 * moving)
+                    spot.alpha += (target - spot.alpha) * (Self.slowBlend + (1 - Self.slowBlend) * moving)
                     spot.seen = true
                     spots[i] = spot
                     mask[i] = UInt8(spot.alpha * 255)

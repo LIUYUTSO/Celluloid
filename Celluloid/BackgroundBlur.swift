@@ -4,6 +4,7 @@
 //
 
 import CoreImage
+import QuartzCore
 import Vision
 import os.log
 
@@ -13,6 +14,9 @@ private let logger = Logger(subsystem: "com.jakespurlock.Celluloid", category: "
 nonisolated final class BackgroundBlur: @unchecked Sendable {
     static let strengthRange = 0.0...1.0
     static let defaultStrength = 0.5
+    /// Finding people costs far more than the rest of a frame, so at 30 fps every other frame
+    /// reuses the last outline
+    static let maskInterval: CFTimeInterval = 0.05
 
     private let lock = NSLock()
     // Reused across frames: Vision smooths the outline over time. Only touched under lock
@@ -20,6 +24,8 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
     private var request = BackgroundBlur.makeRequest()
     private var extent = CGRect.null
     private var scene = SceneMemory()
+    private var lastMask: CIImage?
+    private var lastMaskTime: CFTimeInterval = 0
     private let context = CIContext(options: [.cacheIntermediates: false])
 
     private static func makeRequest() -> VNGeneratePersonSegmentationRequest {
@@ -30,7 +36,7 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
     }
 
     /// White where a person is, the size of the image. nil means segmentation failed.
-    func personMask(in image: CIImage) -> CIImage? {
+    func personMask(in image: CIImage, now: CFTimeInterval = CACurrentMediaTime()) -> CIImage? {
         lock.lock()
         defer { lock.unlock() }
 
@@ -40,7 +46,10 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
             request = Self.makeRequest()
             scene = SceneMemory()
             extent = image.extent
+            lastMask = nil
         }
+        if let lastMask, now - lastMaskTime < Self.maskInterval { return lastMask }
+        lastMask = nil
 
         do {
             try handler.perform([request], on: image)
@@ -52,7 +61,10 @@ nonisolated final class BackgroundBlur: @unchecked Sendable {
 
         // The mask's values are coverage, not color
         let ai = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
-        return steadied(ai, over: image)
+        let mask = steadied(ai, over: image)
+        lastMask = mask
+        lastMaskTime = now
+        return mask
     }
 
     /// Check the AI's mask against the remembered scene, at a size the CPU can walk every frame
